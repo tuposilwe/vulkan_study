@@ -1,0 +1,19 @@
+
+// run project
+
+  --- build ---
+ cmake -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+
+ --- compile---
+ cmake --build build
+
+ ---- run ---
+ .\build\VulkanEngine.exe
+
+//
+install glfw
+
+ C:\libs\glfw-3.5.1>cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_INSTALL_PREFIX=C:/libs/glfw-install
+
+ cmake --build build --target install
+//

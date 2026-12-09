@@ -1,0 +1,29 @@
+﻿# Build output
+/build/
+/build-*/
+/cmake-build-*/
+out/
+
+# IDE and editor files
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# CMake generated files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# Compiled binaries and shader output
+*.exe
+*.dll
+*.obj
+*.o
+*.lib
+*.a
+*.spv
