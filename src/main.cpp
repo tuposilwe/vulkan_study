@@ -1,6 +1,8 @@
 ﻿#define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -27,6 +29,11 @@ private:
 
     GLFWwindow *window = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::vector<VkImage> swapchainImages;
+    VkFormat swapchainImageFormat = VK_FORMAT_UNDEFINED;
+    VkExtent2D swapchainExtent{};
     VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
@@ -77,8 +84,10 @@ private:
     {
         createInstance();
         setupDebugMessenger();
+        createSurface();
         selectPhysicalDevice();
         createLogicalDevice();
+        createSwapchain();
     }
 
     bool checkValidationLayerSupport()
@@ -172,7 +181,55 @@ private:
             throw std::runtime_error("Failed to create Vulkan debug messenger");
     }
 
-    // Pick the first GPU that has an available graphics queue.
+    // Keep the surface limits and supported display options together.
+    struct SwapchainSupportDetails
+    {
+        VkSurfaceCapabilitiesKHR capabilities{};
+        std::vector<VkSurfaceFormatKHR> formats;
+        std::vector<VkPresentModeKHR> presentModes;
+    };
+
+    void createSurface()
+    {
+        if (glfwCreateWindowSurface(instance, window, nullptr, &surface) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create window surface");
+    }
+
+    // Query which swapchain settings this GPU can use with our window.
+    SwapchainSupportDetails querySwapchainSupport(VkPhysicalDevice candidate)
+    {
+        SwapchainSupportDetails details;
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(candidate, surface, &details.capabilities);
+
+        uint32_t count = 0;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(candidate, surface, &count, nullptr);
+        details.formats.resize(count);
+        if (count > 0)
+            vkGetPhysicalDeviceSurfaceFormatsKHR(candidate, surface, &count, details.formats.data());
+
+        count = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(candidate, surface, &count, nullptr);
+        details.presentModes.resize(count);
+        if (count > 0)
+            vkGetPhysicalDeviceSurfacePresentModesKHR(candidate, surface, &count, details.presentModes.data());
+        return details;
+    }
+
+    // Swapchain functions are provided by this device extension.
+    bool supportsSwapchainExtension(VkPhysicalDevice candidate)
+    {
+        uint32_t count = 0;
+        vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, nullptr);
+        std::vector<VkExtensionProperties> available(count);
+        vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, available.data());
+        for (const auto &extension : available)
+        {
+            if (std::strcmp(extension.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0)
+                return true;
+        }
+        return false;
+    }
+    // Pick a GPU with the swapchain extension and a queue that can both draw and present.
     void selectPhysicalDevice()
     {
         uint32_t deviceCount = 0;
@@ -185,33 +242,35 @@ private:
 
         for (VkPhysicalDevice candidate : devices)
         {
-            // Queue families expose the kinds of work a GPU can perform.
-            uint32_t queueFamilyCount = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(
-                candidate, &queueFamilyCount, nullptr);
+            if (!supportsSwapchainExtension(candidate))
+                continue;
 
-            std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-            vkGetPhysicalDeviceQueueFamilyProperties(
-                candidate, &queueFamilyCount, queueFamilies.data());
+            uint32_t familyCount = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, nullptr);
+            std::vector<VkQueueFamilyProperties> families(familyCount);
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, families.data());
 
-            for (uint32_t i = 0; i < queueFamilyCount; ++i)
+            for (uint32_t i = 0; i < familyCount; ++i)
             {
-                // Require an available queue that supports graphics commands.
-                if (queueFamilies[i].queueCount > 0 &&
-                    (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+                VkBool32 canPresent = VK_FALSE;
+                vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, &canPresent);
+                if (families[i].queueCount > 0 &&
+                    (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && canPresent)
                 {
+                    SwapchainSupportDetails support = querySwapchainSupport(candidate);
+                    if (support.formats.empty() || support.presentModes.empty())
+                        continue;
                     physicalDevice = candidate;
                     graphicsQueueFamily = i;
                     break;
                 }
             }
-
             if (physicalDevice != VK_NULL_HANDLE)
                 break;
         }
 
         if (physicalDevice == VK_NULL_HANDLE)
-            throw std::runtime_error("No Vulkan GPU with a graphics queue found");
+            throw std::runtime_error("No GPU supports graphics, presentation, and swapchains");
 
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(physicalDevice, &properties);
@@ -220,7 +279,6 @@ private:
                   << VK_VERSION_MAJOR(properties.apiVersion) << "."
                   << VK_VERSION_MINOR(properties.apiVersion) << '\n';
     }
-
     // Create the app-facing device and request one queue from the chosen family.
     void createLogicalDevice()
     {
@@ -239,6 +297,9 @@ private:
         createInfo.pQueueCreateInfos = &queueCreateInfo;
         createInfo.queueCreateInfoCount = 1;
         createInfo.pEnabledFeatures = &deviceFeatures;
+        const char *deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+        createInfo.enabledExtensionCount = 1;
+        createInfo.ppEnabledExtensionNames = deviceExtensions;
 
         if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &device) != VK_SUCCESS)
             throw std::runtime_error("Failed to create Vulkan logical device");
@@ -248,11 +309,121 @@ private:
         std::cout << "Logical device created with graphics queue!\n";
     }
 
+    // Prefer a common 8-bit sRGB format; otherwise use the first supported one.
+    VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR> &formats)
+    {
+        for (const auto &format : formats)
+        {
+            if (format.format == VK_FORMAT_B8G8R8A8_SRGB &&
+                format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+                return format;
+        }
+        return formats.front();
+    }
+
+    // Mailbox can reduce latency; FIFO is the guaranteed fallback.
+    VkPresentModeKHR choosePresentMode(const std::vector<VkPresentModeKHR> &modes)
+    {
+        for (VkPresentModeKHR mode : modes)
+        {
+            if (mode == VK_PRESENT_MODE_MAILBOX_KHR)
+                return mode;
+        }
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
+
+    // Use the window size when the surface does not choose a fixed extent.
+    VkExtent2D chooseSwapchainExtent(const VkSurfaceCapabilitiesKHR &capabilities)
+    {
+        if (capabilities.currentExtent.width != UINT32_MAX)
+            return capabilities.currentExtent;
+
+        int width = 0;
+        int height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
+        VkExtent2D extent{
+            static_cast<uint32_t>(width),
+            static_cast<uint32_t>(height)};
+        extent.width = std::clamp(extent.width,
+                                  capabilities.minImageExtent.width,
+                                  capabilities.maxImageExtent.width);
+        extent.height = std::clamp(extent.height,
+                                   capabilities.minImageExtent.height,
+                                   capabilities.maxImageExtent.height);
+        return extent;
+    }
+
+    // Choose supported settings, create the swapchain, then save its images.
+    void createSwapchain()
+    {
+        SwapchainSupportDetails support = querySwapchainSupport(physicalDevice);
+        if (support.formats.empty() || support.presentModes.empty())
+            throw std::runtime_error("GPU has no swapchain formats or present modes");
+        if (!(support.capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+            throw std::runtime_error("Swapchain images cannot be used as color attachments");
+
+        VkSurfaceFormatKHR surfaceFormat = chooseSurfaceFormat(support.formats);
+        VkPresentModeKHR presentMode = choosePresentMode(support.presentModes);
+        swapchainExtent = chooseSwapchainExtent(support.capabilities);
+
+        // Request one more image than the minimum, without exceeding the maximum.
+        uint32_t imageCount = support.capabilities.minImageCount + 1;
+        if (support.capabilities.maxImageCount > 0 &&
+            imageCount > support.capabilities.maxImageCount)
+            imageCount = support.capabilities.maxImageCount;
+
+        VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        if (!(support.capabilities.supportedCompositeAlpha & compositeAlpha))
+        {
+            const VkCompositeAlphaFlagBitsKHR options[] = {
+                VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+                VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+                VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR};
+            for (VkCompositeAlphaFlagBitsKHR option : options)
+            {
+                if (support.capabilities.supportedCompositeAlpha & option)
+                {
+                    compositeAlpha = option;
+                    break;
+                }
+            }
+        }
+
+        // These settings describe the images and how they will be presented.
+        VkSwapchainCreateInfoKHR createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+        createInfo.surface = surface;
+        createInfo.minImageCount = imageCount;
+        createInfo.imageFormat = surfaceFormat.format;
+        createInfo.imageColorSpace = surfaceFormat.colorSpace;
+        createInfo.imageExtent = swapchainExtent;
+        createInfo.imageArrayLayers = 1;
+        createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        createInfo.preTransform = support.capabilities.currentTransform;
+        createInfo.compositeAlpha = compositeAlpha;
+        createInfo.presentMode = presentMode;
+        createInfo.clipped = VK_TRUE;
+
+        if (vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapchain) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create Vulkan swapchain");
+
+        vkGetSwapchainImagesKHR(device, swapchain, &imageCount, nullptr);
+        swapchainImages.resize(imageCount);
+        vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapchainImages.data());
+        swapchainImageFormat = surfaceFormat.format;
+        std::cout << "Swapchain created with " << imageCount << " images at "
+                  << swapchainExtent.width << "x" << swapchainExtent.height << std::endl;
+    }
     // Destroy Vulkan objects in reverse creation order.
     void cleanup()
     {
         if (device != VK_NULL_HANDLE)
+        {
+            if (swapchain != VK_NULL_HANDLE)
+                vkDestroySwapchainKHR(device, swapchain, nullptr);
             vkDestroyDevice(device, nullptr);
+        }
 
         if (debugMessenger != VK_NULL_HANDLE)
         {
@@ -262,6 +433,8 @@ private:
                 destroyFunction(instance, debugMessenger, nullptr);
         }
 
+        if (surface != VK_NULL_HANDLE)
+            vkDestroySurfaceKHR(instance, surface, nullptr);
         if (instance != VK_NULL_HANDLE)
             vkDestroyInstance(instance, nullptr);
 
@@ -285,5 +458,4 @@ int main()
     }
     return EXIT_SUCCESS;
 }
-
 
