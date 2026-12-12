@@ -1,8 +1,8 @@
 ﻿# Vulkan Engine Study
 
-A small C++20 project for learning Vulkan initialization on Windows. The current program opens a GLFW window, uses vk-bootstrap to initialize Vulkan and enable validation, chooses a graphics GPU, and creates a swapchain for the window.
+A small C++20 project for learning Vulkan initialization on Windows. The current program opens a GLFW window, uses vk-bootstrap to initialize Vulkan with validation, selects a compatible GPU, creates a logical device, and creates a swapchain for the window.
 
-> The program does not draw or present frames yet. It creates the swapchain and stores its images; rendering commands, image acquisition, and presentation are later steps.
+> The program does not draw or present frames yet. It creates the swapchain and retrieves its image handles, but does not acquire images, submit commands, or present frames.
 
 ## How startup works
 
@@ -12,9 +12,9 @@ The initialization order is important because later Vulkan objects depend on ear
 GLFW window
   -> Vulkan instance and validation
   -> window surface
-  -> physical GPU and queue family
-  -> logical device and queue
-  -> swapchain and swapchain images
+  -> physical GPU selection
+  -> logical device and queue setup
+  -> swapchain and swapchain image retrieval
 ```
 
 ### GLFW window
@@ -25,59 +25,39 @@ The main loop currently calls `glfwPollEvents()` until the window is closed. Thi
 
 ### Vulkan instance
 
-vk-bootstrap's `InstanceBuilder` creates the application's connection to the Vulkan loader. It supplies the application and engine names, requests Vulkan 1.0, enables validation, and installs the default debug messenger.
+vk-bootstrap's `InstanceBuilder` creates the application's connection to the Vulkan loader. It supplies the application and engine names, requests Vulkan 1.0, requests validation layers, and enables vk-bootstrap's default debug messenger. The result is stored in `vkbInstance`.
 
-GLFW provides the platform-specific instance extensions needed to connect Vulkan to the window system. The program adds `VK_EXT_debug_utils` so validation messages can be routed to its callback.
+The program uses vk-bootstrap for instance setup and error reporting rather than implementing local instance-extension and debug-messenger helper functions.
 
 ### Validation layer and debug messenger
 
-The program requires `VK_LAYER_KHRONOS_validation`. `checkValidationLayerSupport()` checks that the layer is installed before instance creation. The layer checks Vulkan calls against the API's rules and reports likely mistakes.
-
-`makeDebugMessengerInfo()` subscribes to warning and error messages. `debugCallback()` prints each message to standard error. The same callback information is attached to instance creation so it can also report issues that happen while the instance is being created. The messenger itself is created after the instance and destroyed before the instance.
+The program requests `VK_LAYER_KHRONOS_validation` through vk-bootstrap. The validation layer checks Vulkan calls against the API's rules and reports likely mistakes. vk-bootstrap also creates and manages its default debug messenger.
 
 If startup says the validation layer is missing, install or enable the Vulkan SDK validation layers for your system.
 
 ### Window surface
 
-`createSurface()` uses `glfwCreateWindowSurface()` to connect the Vulkan instance to the GLFW window. A surface represents the window target Vulkan can present images to. The surface is needed to ask which GPUs and display settings can support a swapchain for this particular window.
+`initVulkan()` uses `glfwCreateWindowSurface()` to connect the Vulkan instance to the GLFW window. A surface represents the window target Vulkan can present images to. The surface is needed to ask which GPUs and display settings can support a swapchain for this particular window.
 
 ### Physical GPU and queue family
 
-A physical device (`VkPhysicalDevice`) describes an installed GPU and its supported features. `selectPhysicalDevice()` enumerates the available devices and chooses one that:
-
-- exposes the `VK_KHR_swapchain` device extension;
-- has a queue family with at least one graphics queue that can also present to this window;
-- reports at least one supported surface format and present mode.
-
-A queue family is a group of queues with similar capabilities. This starter project uses one family for both graphics and presentation to keep device setup simple. The selected GPU name and Vulkan version are printed at startup.
+A physical device (`VkPhysicalDevice`) describes an installed GPU and its supported features. `vkb::PhysicalDeviceSelector` receives the window surface and selects a compatible GPU, including the queue and presentation requirements needed by the swapchain. The selected GPU name and Vulkan version are printed at startup.
 
 ### Logical device and graphics queue
 
-`createLogicalDevice()` creates the application's usable interface to the selected physical GPU. It requests one queue from the chosen family, leaves optional GPU features disabled, and enables `VK_KHR_swapchain` so the application can create and use a swapchain.
-
-`vkGetDeviceQueue()` retrieves the requested queue. Later rendering code will use it to submit command buffers. The queue is retrieved now, but no commands are submitted yet.
+`vkb::DeviceBuilder` creates the application's usable interface to the selected physical GPU and configures the device queues and required device support. Later rendering code will use a queue to submit command buffers, but no commands are submitted yet.
 
 ### Swapchain support and choices
 
-`querySwapchainSupport()` asks the selected GPU for the surface capabilities, supported image formats, and presentation modes. These values can vary by GPU, window system, and window, so the program queries them rather than assuming fixed settings.
-
-The selection helpers make these choices:
-
-- **Image format:** `chooseSurfaceFormat()` prefers `B8G8R8A8_SRGB` with the nonlinear sRGB color space, then falls back to the first supported format. This describes the color layout and color space of each swapchain image.
-- **Presentation mode:** `choosePresentMode()` prefers mailbox mode when available. It can reduce latency by replacing an older queued image. FIFO is the fallback and is guaranteed by Vulkan; it queues images for display refresh.
-- **Image extent:** `chooseSwapchainExtent()` uses the surface's fixed extent when supplied. Otherwise it takes the window's framebuffer size and clamps it to the surface's supported minimum and maximum. The extent is in pixels, which matters on high-DPI displays.
-- **Image count:** `createSwapchain()` requests one more image than the surface minimum, limited by the maximum when one is specified. More than one image lets the application work on an image while another is displayed.
-- **Composite alpha:** Opaque is preferred, with other supported modes used as fallbacks. This controls how the window system composites the swapchain with content behind the window.
+`vkb::SwapchainBuilder` queries the selected GPU and surface for supported swapchain settings and chooses compatible values for the image format, presentation mode, extent, image count, usage, transform, and composite alpha. The exact choices therefore depend on the GPU, window system, and current window state.
 
 ### Swapchain creation
 
-`createSwapchain()` first checks that the surface supports color-attachment images, since that is the intended use for these images. It fills in `VkSwapchainCreateInfoKHR` with the surface, selected format, color space, extent, image count, image usage, transform, alpha mode, and presentation mode, then calls `vkCreateSwapchainKHR()`.
-
-The images belong to the swapchain, so the application does not create or destroy them directly. `vkGetSwapchainImagesKHR()` retrieves their handles. The program stores the handles, selected format, and extent for later rendering setup, such as creating image views and framebuffers.
+`vkb::SwapchainBuilder` creates the swapchain. The images belong to the swapchain, so the application does not create or destroy them directly. `vkbSwapchain.get_images()` retrieves their handles and the program reports their count. The handles are not yet stored in an application-owned container or used to create image views and framebuffers.
 
 ### Cleanup
 
-On normal shutdown, `cleanup()` releases dependent objects before the objects they depend on: swapchain, logical device, debug messenger, surface, Vulkan instance, then GLFW window and GLFW itself. The swapchain must be destroyed before its device, and the surface before its instance.
+On normal shutdown, `cleanup()` destroys the swapchain before the logical device, destroys the surface before the Vulkan instance, releases the vk-bootstrap instance (including its debug messenger), and then destroys the GLFW window and terminates GLFW.
 
 ## Build requirements
 
@@ -113,12 +93,12 @@ Make sure the Vulkan SDK is installed and discoverable by CMake before configuri
 .\build\VulkanEngine.exe
 ```
 
-The program prints the selected GPU and Vulkan version, then creates a window and swapchain. Close the window to exit.
+The program prints the selected GPU, Vulkan version, swapchain image count, extent, and format. Close the window to exit.
 
 ## Project files
 
-- `src/main.cpp` — window creation, Vulkan setup, GPU selection, swapchain creation, event loop, and cleanup.
+- `src/main.cpp` — window creation, vk-bootstrap Vulkan setup, GPU selection, swapchain creation, event loop, and cleanup.
 - `shaders/triangle.vert` and `shaders/triangle.frag` — example shader sources. The current program does not compile or load them yet.
 - `CMakeLists.txt` — compiler standard, dependency discovery, executable target, and link libraries.
 
-vk-bootstrap and Vulkan-Hpp are fetched at configure time with CMake `FetchContent`. vk-bootstrap handles startup and selection, while Vulkan-Hpp supplies type-safe C++ Vulkan enums and structures used by the application.
+vk-bootstrap is fetched at configure time with CMake `FetchContent`. Vulkan-Hpp is supplied by the Vulkan SDK and is used for type-safe Vulkan values when reporting the swapchain format and extent.
