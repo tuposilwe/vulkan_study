@@ -2,13 +2,13 @@
 // run project
 
   --- build ---
- cmake -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+ cmake -S . -B build-mingw -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 
  --- compile---
- cmake --build build
+cmake --build build-mingw
 
  ---- run ---
- .\build\VulkanEngine.exe
+ .\build-mingw\VulkanEngine.exe
 
 //
 install glfw
