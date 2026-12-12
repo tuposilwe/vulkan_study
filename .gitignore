@@ -6,7 +6,7 @@ out/
 
 # IDE and editor files
 .vs/
-.vscode/
+# .vscode/
 .idea/
 *.suo
 *.user

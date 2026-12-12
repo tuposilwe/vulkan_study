@@ -1,0 +1,26 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "${vcpkgRoot}/x64-windows/include",
+                "${vcpkgRoot}/x64-windows-static/include",
+                "C:\\VulkanSDK\\1.4.363.1\\Include",
+                "C:\\libs\\glfw-install\\include",
+                "${workspaceFolder}/build-mingw/_deps/vk_bootstrap-src/src"
+                // "${vulkan_hpp_SOURCE_DIR}/include"
+            ],
+            "defines": [
+                "_DEBUG",
+                "UNICODE",
+                "_UNICODE"
+            ],
+            "compilerPath": "C:\\Users\\MASTERPLAN47\\scoop\\apps\\mingw\\current\\bin\\gcc.exe",
+            "cStandard": "gnu23",
+            "cppStandard": "gnu++20",
+            "intelliSenseMode": "windows-gcc-x64"
+        }
+    ],
+    "version": 4
+}
