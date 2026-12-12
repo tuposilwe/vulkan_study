@@ -1,6 +1,6 @@
 ﻿# Vulkan Engine Study
 
-A small C++20 project for learning Vulkan initialization on Windows. The current program opens a GLFW window, initializes Vulkan, enables validation, chooses a graphics GPU, and creates a swapchain for the window.
+A small C++20 project for learning Vulkan initialization on Windows. The current program opens a GLFW window, uses vk-bootstrap to initialize Vulkan and enable validation, chooses a graphics GPU, and creates a swapchain for the window.
 
 > The program does not draw or present frames yet. It creates the swapchain and stores its images; rendering commands, image acquisition, and presentation are later steps.
 
@@ -25,7 +25,7 @@ The main loop currently calls `glfwPollEvents()` until the window is closed. Thi
 
 ### Vulkan instance
 
-`createInstance()` creates the application's connection to the Vulkan loader. It supplies the application and engine names and requests Vulkan 1.0.
+vk-bootstrap's `InstanceBuilder` creates the application's connection to the Vulkan loader. It supplies the application and engine names, requests Vulkan 1.0, enables validation, and installs the default debug messenger.
 
 GLFW provides the platform-specific instance extensions needed to connect Vulkan to the window system. The program adds `VK_EXT_debug_utils` so validation messages can be routed to its callback.
 
@@ -120,3 +120,5 @@ The program prints the selected GPU and Vulkan version, then creates a window an
 - `src/main.cpp` — window creation, Vulkan setup, GPU selection, swapchain creation, event loop, and cleanup.
 - `shaders/triangle.vert` and `shaders/triangle.frag` — example shader sources. The current program does not compile or load them yet.
 - `CMakeLists.txt` — compiler standard, dependency discovery, executable target, and link libraries.
+
+vk-bootstrap and Vulkan-Hpp are fetched at configure time with CMake `FetchContent`. vk-bootstrap handles startup and selection, while Vulkan-Hpp supplies type-safe C++ Vulkan enums and structures used by the application.
