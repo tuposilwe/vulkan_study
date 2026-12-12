@@ -17,6 +17,7 @@
                 "_UNICODE"
             ],
             "compilerPath": "C:\\Users\\MASTERPLAN47\\scoop\\apps\\mingw\\current\\bin\\gcc.exe",
+            "compileCommands": "${workspaceFolder}/build-mingw/compile_commands.json",
             "cStandard": "gnu23",
             "cppStandard": "gnu++20",
             "intelliSenseMode": "windows-gcc-x64"

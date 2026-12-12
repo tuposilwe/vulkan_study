@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(VulkanEngine)
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
@@ -11,16 +13,55 @@ set(glfw3_DIR "C:/libs/glfw-install/lib/cmake/glfw3")
 find_package(Vulkan REQUIRED)
 find_package(glfw3 REQUIRED)
 
+find_program(GLSLC_EXECUTABLE glslc REQUIRED)
+
 FetchContent_Declare(
     vk_bootstrap
     GIT_REPOSITORY https://github.com/charles-lunarg/vk-bootstrap.git
     GIT_TAG v1.4.321
     GIT_SHALLOW TRUE
 )
+
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG 1.0.1
+    GIT_SHALLOW TRUE
+)
+
 FetchContent_MakeAvailable(vk_bootstrap)
+FetchContent_MakeAvailable(glm)
 
 add_executable(VulkanEngine
     src/main.cpp
+)
+
+set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(SHADER_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.vert"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.frag"
+)
+set(SHADER_BINARIES
+    "${SHADER_OUTPUT_DIR}/triangle.vert.spv"
+    "${SHADER_OUTPUT_DIR}/triangle.frag.spv"
+)
+
+add_custom_command(
+    OUTPUT ${SHADER_BINARIES}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUTPUT_DIR}"
+    COMMAND ${GLSLC_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.vert"
+            -o "${SHADER_OUTPUT_DIR}/triangle.vert.spv"
+    COMMAND ${GLSLC_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.frag"
+            -o "${SHADER_OUTPUT_DIR}/triangle.frag.spv"
+    DEPENDS ${SHADER_SOURCES}
+    COMMENT "Compiling Vulkan shaders"
+)
+
+add_custom_target(VulkanShaders DEPENDS ${SHADER_BINARIES})
+add_dependencies(VulkanEngine VulkanShaders)
+
+target_compile_definitions(VulkanEngine
+    PRIVATE SHADER_DIR="${SHADER_OUTPUT_DIR}"
 )
 
 target_link_libraries(VulkanEngine
@@ -28,4 +69,5 @@ target_link_libraries(VulkanEngine
     Vulkan::Vulkan
     glfw
     vk-bootstrap::vk-bootstrap
+    glm::glm
 )
