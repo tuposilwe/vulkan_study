@@ -22,18 +22,15 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-FetchContent_Declare(
-    glm
-    GIT_REPOSITORY https://github.com/g-truc/glm.git
-    GIT_TAG 1.0.1
-    GIT_SHALLOW TRUE
-)
-
 FetchContent_MakeAvailable(vk_bootstrap)
-FetchContent_MakeAvailable(glm)
 
 add_executable(VulkanEngine
     src/main.cpp
+)
+
+target_include_directories(VulkanEngine PRIVATE
+    # GLM and VMA are provided by the installed Vulkan SDK.
+    ${Vulkan_INCLUDE_DIRS}
 )
 
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
@@ -69,5 +66,4 @@ target_link_libraries(VulkanEngine
     Vulkan::Vulkan
     glfw
     vk-bootstrap::vk-bootstrap
-    glm::glm
 )

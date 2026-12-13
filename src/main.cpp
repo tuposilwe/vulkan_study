@@ -1,8 +1,13 @@
 #include <vulkan/vulkan.hpp>
+// VMA_IMPLEMENTATION makes this translation unit provide VMA's function
+// definitions. Include it in exactly one source file in the application.
+#define VMA_IMPLEMENTATION
+#include <vma/vk_mem_alloc.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
 #include <array>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -38,6 +43,7 @@ private:
     vk::Instance instance{};
     vk::PhysicalDevice physicalDevice{};
     vk::Device device{};
+    VmaAllocator allocator{};
     vk::SurfaceKHR surface{};
     vk::Queue graphicsQueue{};
     vk::Queue presentQueue{};
@@ -48,6 +54,8 @@ private:
     std::vector<vk::ImageView> swapchainImageViews;
     vk::CommandPool commandPool{};
     std::vector<vk::CommandBuffer> commandBuffers;
+    vk::Buffer indexBuffer{};
+    VmaAllocation indexBufferAllocation{};
     vk::PipelineLayout pipelineLayout{};
     vk::Pipeline graphicsPipeline{};
     // Acquire semaphores are reused by frame slot. Presentation semaphores are
@@ -130,6 +138,16 @@ private:
         graphicsQueue = vk::Queue(vkbDevice.get_queue(vkb::QueueType::graphics).value());
         presentQueue = graphicsQueue;
 
+        // VMA chooses a suitable Vulkan memory type and manages allocations
+        // for buffers and images on behalf of the application.
+        VmaAllocatorCreateInfo allocatorInfo{};
+        allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+        allocatorInfo.physicalDevice = static_cast<VkPhysicalDevice>(physicalDevice);
+        allocatorInfo.device = static_cast<VkDevice>(device);
+        allocatorInfo.instance = static_cast<VkInstance>(instance);
+        if (vmaCreateAllocator(&allocatorInfo, &allocator) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create VMA allocator");
+
         vkb::SwapchainBuilder swapchainBuilder{vkbDevice};
         auto swapchainResult = swapchainBuilder.build();
         if (!swapchainResult)
@@ -146,6 +164,7 @@ private:
         // the views and the commands/resources that refer to those images.
         createImageViews();
         createCommandPool();
+        createIndexBuffer();
         createPipeline();
         createCommandBuffers();
         createSyncObjects();
@@ -177,6 +196,38 @@ private:
         uint32_t family = vkbDevice.get_queue_index(vkb::QueueType::graphics).value();
         commandPool = device.createCommandPool(vk::CommandPoolCreateInfo{
             vk::CommandPoolCreateFlagBits::eResetCommandBuffer, family});
+    }
+
+    void createIndexBuffer()
+    {
+        // The quad has four unique corners. The index buffer reuses them to
+        // form two triangles without duplicating any vertex positions.
+        constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bufferInfo.size = sizeof(indices);
+        bufferInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        // Ask VMA for CPU-visible memory because the index data is uploaded
+        // directly from the application before rendering begins.
+        VmaAllocationCreateInfo allocationInfo{};
+        allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        VkBuffer rawBuffer = VK_NULL_HANDLE;
+        if (vmaCreateBuffer(allocator, &bufferInfo, &allocationInfo, &rawBuffer,
+                            &indexBufferAllocation, nullptr) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create index buffer");
+        indexBuffer = vk::Buffer(rawBuffer);
+
+        // Map the GPU allocation so the CPU can write the index data into it.
+        void *mapped = nullptr;
+        vmaMapMemory(allocator, indexBufferAllocation, &mapped);
+
+        // Copy the six indices into the mapped Vulkan buffer memory.
+        std::memcpy(mapped, indices.data(), sizeof(indices));
+
+        // Unmap the allocation after the upload is complete.
+        vmaUnmapMemory(allocator, indexBufferAllocation);
     }
 
     static std::vector<char> readFile(const std::string &path)
@@ -346,8 +397,9 @@ private:
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
         cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0, 1});
         cmd.setScissor(0, vk::Rect2D{{0, 0}, swapchainExtent});
-        // Draw six vertices: two triangles arranged as one quad.
-        cmd.draw(6, 1, 0, 0);
+        cmd.bindIndexBuffer(indexBuffer, 0, vk::IndexType::eUint32);
+        // The index buffer selects six indices: two triangles arranged as one quad.
+        cmd.drawIndexed(6, 1, 0, 0, 0);
         cmd.endRendering();
         // Make color writes visible to the presentation engine.
         vk::ImageMemoryBarrier2 toPresent{};
@@ -434,6 +486,10 @@ private:
             device.destroyPipelineLayout(pipelineLayout);
         if (commandPool)
             device.destroyCommandPool(commandPool);
+        if (indexBuffer)
+            vmaDestroyBuffer(allocator, static_cast<VkBuffer>(indexBuffer), indexBufferAllocation);
+        if (allocator)
+            vmaDestroyAllocator(allocator);
         for (vk::ImageView view : swapchainImageViews)
             device.destroyImageView(view);
         if (vkbSwapchain.swapchain)
