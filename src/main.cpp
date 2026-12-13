@@ -346,7 +346,8 @@ private:
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
         cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0, 1});
         cmd.setScissor(0, vk::Rect2D{{0, 0}, swapchainExtent});
-        cmd.draw(3, 1, 0, 0);
+        // Draw six vertices: two triangles arranged as one quad.
+        cmd.draw(6, 1, 0, 0);
         cmd.endRendering();
         // Make color writes visible to the presentation engine.
         vk::ImageMemoryBarrier2 toPresent{};
