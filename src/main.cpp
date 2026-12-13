@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include <glm/glm.hpp>
 #include <VkBootstrap.h>
 
 class VulkanApp
@@ -272,7 +273,9 @@ private:
         color.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
         color.loadOp = vk::AttachmentLoadOp::eClear;
         color.storeOp = vk::AttachmentStoreOp::eStore;
-        color.clearValue = vk::ClearValue{std::array<float, 4>{0.03f, 0.04f, 0.08f, 1.0f}};
+        const glm::vec4 backgroundColor{0.03f, 0.04f, 0.08f, 1.0f};
+        color.clearValue = vk::ClearValue{vk::ClearColorValue{
+            backgroundColor.r, backgroundColor.g, backgroundColor.b, backgroundColor.a}};
         cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, swapchainExtent}, 1, 0, 1, &color});
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
         cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0, 1});
