@@ -59,6 +59,13 @@ private:
     std::vector<uint64_t> imageTimelineValues;
     uint64_t nextTimelineValue = 0;
     size_t currentFrame = 0;
+    bool framebufferResized = false;
+
+    static void framebufferResizeCallback(GLFWwindow *window, int, int)
+    {
+        auto *app = static_cast<VulkanApp *>(glfwGetWindowUserPointer(window));
+        app->framebufferResized = true;
+    }
 
     void initWindow()
     {
@@ -66,10 +73,12 @@ private:
         if (!glfwInit())
             throw std::runtime_error("GLFW initialization failed");
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
         window = glfwCreateWindow(1280, 720, "Vulkan-Hpp Dynamic Rendering Triangle", nullptr, nullptr);
         if (!window)
             throw std::runtime_error("Window creation failed");
+        glfwSetWindowUserPointer(window, this);
+        glfwSetFramebufferSizeCallback(window, framebufferResizeCallback);
     }
 
     void initVulkan()
@@ -213,7 +222,8 @@ private:
         vk::PipelineDynamicStateCreateInfo dynamicState{{}, dynamicStates};
         // Dynamic Rendering replaces a traditional render pass and framebuffer.
         vk::PipelineRenderingCreateInfo rendering{{}, 1, &swapchainFormat};
-        pipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{});
+        if (!pipelineLayout)
+            pipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{});
         vk::GraphicsPipelineCreateInfo info{
             {}, stages, &vertexInput, &inputAssembly, nullptr, &viewportState,
             &rasterizer, &multisampling, nullptr, &blending, &dynamicState,
@@ -247,6 +257,62 @@ private:
         renderFinished.resize(swapchainImages.size());
         for (vk::Semaphore &semaphore : renderFinished)
             semaphore = device.createSemaphore(vk::SemaphoreCreateInfo{});
+    }
+
+    void recreateSwapchain()
+    {
+        int width = 0;
+        int height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
+        while (width == 0 || height == 0)
+        {
+            glfwGetFramebufferSize(window, &width, &height);
+            glfwWaitEvents();
+        }
+
+        device.waitIdle();
+
+        auto oldSwapchainHandle = vkbSwapchain.swapchain;
+        auto swapchainResult = vkb::SwapchainBuilder{vkbDevice}
+            .set_old_swapchain(oldSwapchainHandle)
+            .build();
+        if (!swapchainResult)
+            throw std::runtime_error("Failed to recreate swapchain: " + swapchainResult.error().message());
+
+        for (vk::ImageView view : swapchainImageViews)
+            device.destroyImageView(view);
+        swapchainImageViews.clear();
+
+        for (vk::Semaphore semaphore : renderFinished)
+            device.destroySemaphore(semaphore);
+        renderFinished.clear();
+        for (vk::Semaphore semaphore : imageAvailable)
+            device.destroySemaphore(semaphore);
+        if (timelineSemaphore)
+            device.destroySemaphore(timelineSemaphore);
+
+        vkb::destroy_swapchain(vkbSwapchain);
+        vkbSwapchain = swapchainResult.value();
+        swapchain = vk::SwapchainKHR(vkbSwapchain.swapchain);
+        swapchainFormat = static_cast<vk::Format>(vkbSwapchain.image_format);
+        swapchainExtent = vk::Extent2D{vkbSwapchain.extent.width, vkbSwapchain.extent.height};
+
+        swapchainImages.clear();
+        for (VkImage image : vkbSwapchain.get_images().value())
+            swapchainImages.emplace_back(image);
+        imageTimelineValues.assign(swapchainImages.size(), 0);
+        frameTimelineValues.fill(0);
+        nextTimelineValue = 0;
+
+        device.resetCommandPool(commandPool);
+        commandBuffers.clear();
+        createImageViews();
+        device.destroyPipeline(graphicsPipeline);
+        graphicsPipeline = nullptr;
+        createPipeline();
+        createCommandBuffers();
+        createSyncObjects();
+        framebufferResized = false;
     }
 
     void recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex)
@@ -339,6 +405,11 @@ private:
         while (!glfwWindowShouldClose(window))
         {
             glfwPollEvents();
+            if (framebufferResized)
+            {
+                recreateSwapchain();
+                continue;
+            }
             drawFrame();
         }
         device.waitIdle();
