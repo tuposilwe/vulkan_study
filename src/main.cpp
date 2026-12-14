@@ -203,31 +203,62 @@ private:
         // The quad has four unique corners. The index buffer reuses them to
         // form two triangles without duplicating any vertex positions.
         constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = sizeof(indices);
-        bufferInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        vk::DeviceSize bufferSize = sizeof(indices);
 
-        // Ask VMA for CPU-visible memory because the index data is uploaded
-        // directly from the application before rendering begins.
-        VmaAllocationCreateInfo allocationInfo{};
-        allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-        VkBuffer rawBuffer = VK_NULL_HANDLE;
-        if (vmaCreateBuffer(allocator, &bufferInfo, &allocationInfo, &rawBuffer,
-                            &indexBufferAllocation, nullptr) != VK_SUCCESS)
-            throw std::runtime_error("Failed to create index buffer");
-        indexBuffer = vk::Buffer(rawBuffer);
+        // The staging buffer is CPU-visible, so the application can upload
+        // index data to it. It exists only during initialization.
+        VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        stagingInfo.size = bufferSize;
+        stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        stagingInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo stagingAllocationInfo{};
+        stagingAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        VkBuffer stagingBuffer = VK_NULL_HANDLE;
+        VmaAllocation stagingAllocation{};
+        if (vmaCreateBuffer(allocator, &stagingInfo, &stagingAllocationInfo,
+                            &stagingBuffer, &stagingAllocation, nullptr) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create staging buffer");
 
-        // Map the GPU allocation so the CPU can write the index data into it.
+        // Map the staging allocation so the CPU can write the index data into it.
         void *mapped = nullptr;
-        vmaMapMemory(allocator, indexBufferAllocation, &mapped);
-
-        // Copy the six indices into the mapped Vulkan buffer memory.
+        vmaMapMemory(allocator, stagingAllocation, &mapped);
         std::memcpy(mapped, indices.data(), sizeof(indices));
+        vmaUnmapMemory(allocator, stagingAllocation);
 
-        // Unmap the allocation after the upload is complete.
-        vmaUnmapMemory(allocator, indexBufferAllocation);
+        // The final index buffer is device-local for better GPU access. It
+        // cannot be written directly by the CPU, so it receives a GPU copy.
+        VkBufferCreateInfo indexInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        indexInfo.size = bufferSize;
+        indexInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        indexInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo indexAllocationInfo{};
+        indexAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VkBuffer rawIndexBuffer = VK_NULL_HANDLE;
+        if (vmaCreateBuffer(allocator, &indexInfo, &indexAllocationInfo,
+                            &rawIndexBuffer, &indexBufferAllocation, nullptr) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create device-local index buffer");
+        indexBuffer = vk::Buffer(rawIndexBuffer);
+
+        // Record a one-time copy command from the staging buffer to the
+        // device-local index buffer.
+        vk::CommandBuffer copyCommandBuffer = device.allocateCommandBuffers(
+            vk::CommandBufferAllocateInfo{commandPool, vk::CommandBufferLevel::ePrimary, 1})[0];
+        copyCommandBuffer.begin(vk::CommandBufferBeginInfo{
+            vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+        copyCommandBuffer.copyBuffer(vk::Buffer(stagingBuffer), indexBuffer,
+                                     vk::BufferCopy{0, 0, bufferSize});
+        copyCommandBuffer.end();
+
+        vk::SubmitInfo copySubmit{};
+        copySubmit.commandBufferCount = 1;
+        copySubmit.pCommandBuffers = &copyCommandBuffer;
+        graphicsQueue.submit(copySubmit);
+        graphicsQueue.waitIdle();
+        device.freeCommandBuffers(commandPool, copyCommandBuffer);
+
+        // The temporary upload resources are no longer needed after the copy.
+        vmaDestroyBuffer(allocator, stagingBuffer, stagingAllocation);
     }
 
     static std::vector<char> readFile(const std::string &path)
