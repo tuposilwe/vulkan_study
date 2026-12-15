@@ -56,6 +56,11 @@ private:
     std::vector<vk::CommandBuffer> commandBuffers;
     vk::Buffer indexBuffer{};
     VmaAllocation indexBufferAllocation{};
+    vk::Buffer rotationUniformBuffer{};
+    VmaAllocation rotationUniformAllocation{};
+    vk::DescriptorSetLayout descriptorSetLayout{};
+    vk::DescriptorPool descriptorPool{};
+    vk::DescriptorSet descriptorSet{};
     vk::PipelineLayout pipelineLayout{};
     vk::Pipeline graphicsPipeline{};
     // Acquire semaphores are reused by frame slot. Presentation semaphores are
@@ -165,6 +170,7 @@ private:
         createImageViews();
         createCommandPool();
         createIndexBuffer();
+        createRotationUniform();
         createPipeline();
         createCommandBuffers();
         createSyncObjects();
@@ -261,6 +267,59 @@ private:
         vmaDestroyBuffer(allocator, stagingBuffer, stagingAllocation);
     }
 
+    void createRotationUniform()
+    {
+        // A uniform buffer lets the CPU provide a GLM rotation matrix to the
+        // vertex shader without hard-coding the rotation in the shader source.
+        vk::DescriptorSetLayoutBinding rotationBinding{
+            0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex};
+        descriptorSetLayout = device.createDescriptorSetLayout(
+            vk::DescriptorSetLayoutCreateInfo{{}, rotationBinding});
+
+        vk::DescriptorPoolSize poolSize{vk::DescriptorType::eUniformBuffer, 1};
+        vk::DescriptorPoolCreateInfo poolInfo{};
+        poolInfo.maxSets = 1;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        descriptorPool = device.createDescriptorPool(poolInfo);
+        descriptorSet = device.allocateDescriptorSets(
+            vk::DescriptorSetAllocateInfo{descriptorPool, descriptorSetLayout})[0];
+
+        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bufferInfo.size = sizeof(glm::mat2);
+        bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo allocationInfo{};
+        allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        VkBuffer rawBuffer = VK_NULL_HANDLE;
+        if (vmaCreateBuffer(allocator, &bufferInfo, &allocationInfo, &rawBuffer,
+                            &rotationUniformAllocation, nullptr) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create rotation uniform buffer");
+        rotationUniformBuffer = vk::Buffer(rawBuffer);
+
+        float angle = glm::radians(30.0f);
+        // GLM stores matrices by columns. These values form:
+        // [ cos(angle)  -sin(angle) ]
+        // [ sin(angle)   cos(angle) ]
+        glm::mat2 rotationMatrix{
+            glm::cos(angle), glm::sin(angle),
+            -glm::sin(angle), glm::cos(angle)};
+        void *mapped = nullptr;
+        vmaMapMemory(allocator, rotationUniformAllocation, &mapped);
+        std::memcpy(mapped, &rotationMatrix, sizeof(rotationMatrix));
+        vmaUnmapMemory(allocator, rotationUniformAllocation);
+
+        vk::DescriptorBufferInfo bufferDescriptor{rotationUniformBuffer, 0, sizeof(glm::mat2)};
+        vk::WriteDescriptorSet write{};
+        write.dstSet = descriptorSet;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = vk::DescriptorType::eUniformBuffer;
+        write.pBufferInfo = &bufferDescriptor;
+        device.updateDescriptorSets(write, {});
+    }
+
     static std::vector<char> readFile(const std::string &path)
     {
         // SPIR-V is binary data, so do not read shader files as text.
@@ -305,7 +364,12 @@ private:
         // Dynamic Rendering replaces a traditional render pass and framebuffer.
         vk::PipelineRenderingCreateInfo rendering{{}, 1, &swapchainFormat};
         if (!pipelineLayout)
-            pipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{});
+        {
+            vk::PipelineLayoutCreateInfo layoutInfo{};
+            layoutInfo.setLayoutCount = 1;
+            layoutInfo.pSetLayouts = &descriptorSetLayout;
+            pipelineLayout = device.createPipelineLayout(layoutInfo);
+        }
         vk::GraphicsPipelineCreateInfo info{
             {}, stages, &vertexInput, &inputAssembly, nullptr, &viewportState,
             &rasterizer, &multisampling, nullptr, &blending, &dynamicState,
@@ -426,6 +490,7 @@ private:
             backgroundColor.r, backgroundColor.g, backgroundColor.b, backgroundColor.a}};
         cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, swapchainExtent}, 1, 0, 1, &color});
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, descriptorSet, {});
         cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0, 1});
         cmd.setScissor(0, vk::Rect2D{{0, 0}, swapchainExtent});
         cmd.bindIndexBuffer(indexBuffer, 0, vk::IndexType::eUint32);
@@ -515,10 +580,16 @@ private:
             device.destroyPipeline(graphicsPipeline);
         if (pipelineLayout)
             device.destroyPipelineLayout(pipelineLayout);
+        if (descriptorPool)
+            device.destroyDescriptorPool(descriptorPool);
+        if (descriptorSetLayout)
+            device.destroyDescriptorSetLayout(descriptorSetLayout);
         if (commandPool)
             device.destroyCommandPool(commandPool);
         if (indexBuffer)
             vmaDestroyBuffer(allocator, static_cast<VkBuffer>(indexBuffer), indexBufferAllocation);
+        if (rotationUniformBuffer)
+            vmaDestroyBuffer(allocator, static_cast<VkBuffer>(rotationUniformBuffer), rotationUniformAllocation);
         if (allocator)
             vmaDestroyAllocator(allocator);
         for (vk::ImageView view : swapchainImageViews)
