@@ -179,6 +179,7 @@ private:
         // Swapchain images are owned by the presentation engine. We own only
         // the views and the commands/resources that refer to those images.
         createImageViews();
+        createDepthResources();
         createCommandPool();
         createIndexBuffer();
         createTexture();
@@ -502,26 +503,31 @@ private:
             throw std::runtime_error("Failed to create rotation uniform buffer");
         rotationUniformBuffer = vk::Buffer(rawBuffer);
 
-        float angle = glm::radians(30.0f);
-        // GLM stores matrices by columns. These values form:
-        // [ cos(angle)  -sin(angle) ]
-        // [ sin(angle)   cos(angle) ]
-        glm::mat2 rotationMatrix{
-            glm::cos(angle), glm::sin(angle),
-            -glm::sin(angle), glm::cos(angle)};
+        float angle = glm::radians(0.0f);
+        // A mat4 matches GLSL's std140 alignment requirements for a uniform
+        // matrix while still representing a 2D rotation around the Z axis.
+        glm::mat4 rotationMatrix = glm::rotate(
+            glm::mat4(1.0f), angle, glm::vec3(0.0f, 0.0f, 1.0f));
         void *mapped = nullptr;
         vmaMapMemory(allocator, rotationUniformAllocation, &mapped);
         std::memcpy(mapped, &rotationMatrix, sizeof(rotationMatrix));
         vmaUnmapMemory(allocator, rotationUniformAllocation);
 
-        vk::DescriptorBufferInfo bufferDescriptor{rotationUniformBuffer, 0, sizeof(glm::mat2)};
-        vk::WriteDescriptorSet write{};
-        write.dstSet = descriptorSet;
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = vk::DescriptorType::eUniformBuffer;
-        write.pBufferInfo = &bufferDescriptor;
-        device.updateDescriptorSets(write, {});
+        vk::DescriptorBufferInfo bufferDescriptor{rotationUniformBuffer, 0, sizeof(glm::mat4)};
+        vk::DescriptorImageInfo imageDescriptor{
+            textureSampler, textureImageView, vk::ImageLayout::eShaderReadOnlyOptimal};
+        std::array<vk::WriteDescriptorSet, 2> writes{};
+        writes[0].dstSet = descriptorSet;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+        writes[0].pBufferInfo = &bufferDescriptor;
+        writes[1].dstSet = descriptorSet;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[1].pImageInfo = &imageDescriptor;
+        device.updateDescriptorSets(writes, {});
     }
 
     static std::vector<char> readFile(const std::string &path)
@@ -566,7 +572,15 @@ private:
         std::array<vk::DynamicState, 2> dynamicStates{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
         vk::PipelineDynamicStateCreateInfo dynamicState{{}, dynamicStates};
         // Dynamic Rendering replaces a traditional render pass and framebuffer.
-        vk::PipelineRenderingCreateInfo rendering{{}, 1, &swapchainFormat};
+        vk::PipelineRenderingCreateInfo rendering{
+            {}, 1, &swapchainFormat, depthFormat};
+        // Enable the depth test so fragments closer to the camera hide
+        // fragments behind them. Written depth values are stored for later
+        // fragments in the same render pass.
+        vk::PipelineDepthStencilStateCreateInfo depthStencil{};
+        depthStencil.depthTestEnable = VK_TRUE;
+        depthStencil.depthWriteEnable = VK_TRUE;
+        depthStencil.depthCompareOp = vk::CompareOp::eLess;
         if (!pipelineLayout)
         {
             vk::PipelineLayoutCreateInfo layoutInfo{};
@@ -576,7 +590,7 @@ private:
         }
         vk::GraphicsPipelineCreateInfo info{
             {}, stages, &vertexInput, &inputAssembly, nullptr, &viewportState,
-            &rasterizer, &multisampling, nullptr, &blending, &dynamicState,
+            &rasterizer, &multisampling, &depthStencil, &blending, &dynamicState,
             pipelineLayout, {}, 0};
         info.pNext = &rendering;
         graphicsPipeline = device.createGraphicsPipeline({}, info).value;
@@ -657,6 +671,8 @@ private:
         device.resetCommandPool(commandPool);
         commandBuffers.clear();
         createImageViews();
+        destroyDepthResources();
+        createDepthResources();
         device.destroyPipeline(graphicsPipeline);
         graphicsPipeline = nullptr;
         createPipeline();
@@ -683,6 +699,20 @@ private:
         toColorDependency.imageMemoryBarrierCount = 1;
         toColorDependency.pImageMemoryBarriers = &toColor;
         cmd.pipelineBarrier2(toColorDependency);
+        // Prepare the depth image for depth-test reads and writes.
+        vk::ImageMemoryBarrier2 toDepth{};
+        toDepth.srcStageMask = vk::PipelineStageFlagBits2::eTopOfPipe;
+        toDepth.dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests;
+        toDepth.dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+        toDepth.oldLayout = vk::ImageLayout::eUndefined;
+        toDepth.newLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        toDepth.image = depthImage;
+        toDepth.subresourceRange = vk::ImageSubresourceRange{
+            vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1};
+        vk::DependencyInfo toDepthDependency{};
+        toDepthDependency.imageMemoryBarrierCount = 1;
+        toDepthDependency.pImageMemoryBarriers = &toDepth;
+        cmd.pipelineBarrier2(toDepthDependency);
         // Dynamic Rendering describes the active color attachment directly.
         vk::RenderingAttachmentInfo color{};
         color.imageView = swapchainImageViews[imageIndex];
@@ -692,7 +722,16 @@ private:
         const glm::vec4 backgroundColor{0.03f, 0.04f, 0.08f, 1.0f};
         color.clearValue = vk::ClearValue{vk::ClearColorValue{
             backgroundColor.r, backgroundColor.g, backgroundColor.b, backgroundColor.a}};
-        cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, swapchainExtent}, 1, 0, 1, &color});
+        // Clear depth to 1.0 at the start of every frame. In Vulkan, 0.0 is
+        // nearest and 1.0 is farthest when using the eLess comparison.
+        vk::RenderingAttachmentInfo depthAttachment{};
+        depthAttachment.imageView = depthImageView;
+        depthAttachment.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        depthAttachment.loadOp = vk::AttachmentLoadOp::eClear;
+        depthAttachment.storeOp = vk::AttachmentStoreOp::eDontCare;
+        depthAttachment.clearValue = vk::ClearValue{vk::ClearDepthStencilValue{1.0f, 0}};
+        cmd.beginRendering(vk::RenderingInfo{
+            {}, vk::Rect2D{{0, 0}, swapchainExtent}, 1, 0, 1, &color, &depthAttachment});
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, descriptorSet, {});
         cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0, 1});
