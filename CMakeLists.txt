@@ -8,7 +8,7 @@ set(FETCHCONTENT_QUIET OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(glfw3_DIR "C:/libs/glfw-install/lib/cmake/glfw3")
+set(glfw3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/lib/cmake/glfw3")
 
 find_package(Vulkan REQUIRED)
 find_package(glfw3 REQUIRED)
