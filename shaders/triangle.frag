@@ -1,10 +1,16 @@
 #version 450
 
 layout(location = 0) in vec3 fragColor;
+layout(location = 1) in vec2 fragUV;
+
+layout(set = 0, binding = 1) uniform sampler2D textureSampler;
 
 layout(location = 0) out vec4 outColor;
 
 void main()
 {
-    outColor = vec4(fragColor, 1.0);
+    // Use the interpolated UV coordinate to look up the corresponding pixel.
+    // The texture is displayed with its original colors and is not tinted
+    // by the old per-vertex quad colors.
+    outColor = texture(textureSampler, fragUV);
 }

@@ -31,6 +31,8 @@ add_executable(VulkanEngine
 target_include_directories(VulkanEngine PRIVATE
     # GLM and VMA are provided by the installed Vulkan SDK.
     ${Vulkan_INCLUDE_DIRS}
+    # Third-party single-header libraries live in this project directory.
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
@@ -58,7 +60,9 @@ add_custom_target(VulkanShaders DEPENDS ${SHADER_BINARIES})
 add_dependencies(VulkanEngine VulkanShaders)
 
 target_compile_definitions(VulkanEngine
-    PRIVATE SHADER_DIR="${SHADER_OUTPUT_DIR}"
+    PRIVATE
+    SHADER_DIR="${SHADER_OUTPUT_DIR}"
+    TEXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/krita.jfif"
 )
 
 target_link_libraries(VulkanEngine
