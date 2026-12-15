@@ -1,8 +1,10 @@
-#include <vulkan/vulkan.hpp>
+﻿#include <vulkan/vulkan.hpp>
 // VMA_IMPLEMENTATION makes this translation unit provide VMA's function
 // definitions. Include it in exactly one source file in the application.
 #define VMA_IMPLEMENTATION
 #include <vma/vk_mem_alloc.h>
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -16,6 +18,7 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <VkBootstrap.h>
 
 class VulkanApp
@@ -52,6 +55,10 @@ private:
     vk::Extent2D swapchainExtent{};
     std::vector<vk::Image> swapchainImages;
     std::vector<vk::ImageView> swapchainImageViews;
+    vk::Format depthFormat = vk::Format::eUndefined;
+    vk::Image depthImage{};
+    VmaAllocation depthAllocation{};
+    vk::ImageView depthImageView{};
     vk::CommandPool commandPool{};
     std::vector<vk::CommandBuffer> commandBuffers;
     vk::Buffer indexBuffer{};
@@ -61,6 +68,10 @@ private:
     vk::DescriptorSetLayout descriptorSetLayout{};
     vk::DescriptorPool descriptorPool{};
     vk::DescriptorSet descriptorSet{};
+    vk::Image textureImage{};
+    VmaAllocation textureAllocation{};
+    vk::ImageView textureImageView{};
+    vk::Sampler textureSampler{};
     vk::PipelineLayout pipelineLayout{};
     vk::Pipeline graphicsPipeline{};
     // Acquire semaphores are reused by frame slot. Presentation semaphores are
@@ -170,6 +181,7 @@ private:
         createImageViews();
         createCommandPool();
         createIndexBuffer();
+        createTexture();
         createRotationUniform();
         createPipeline();
         createCommandBuffers();
@@ -194,6 +206,64 @@ private:
                 vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
             swapchainImageViews.push_back(device.createImageView(info));
         }
+    }
+
+    vk::Format findDepthFormat()
+    {
+        // Choose the first GPU-supported format that can be used as a depth
+        // attachment. D32 is preferred, with common fallback formats next.
+        const std::array<vk::Format, 3> candidates{
+            vk::Format::eD32Sfloat,
+            vk::Format::eD32SfloatS8Uint,
+            vk::Format::eD24UnormS8Uint};
+        for (vk::Format format : candidates)
+        {
+            vk::FormatProperties properties = physicalDevice.getFormatProperties(format);
+            if (properties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eDepthStencilAttachment)
+                return format;
+        }
+        throw std::runtime_error("Failed to find a supported depth format");
+    }
+
+    void createDepthResources()
+    {
+        // The depth image has the same dimensions as the swapchain image.
+        // It stores one depth value for every screen pixel.
+        depthFormat = findDepthFormat();
+        // Describe the GPU image that will store the decoded Krita pixels.
+        // It accepts a staging upload and can later be sampled by the fragment shader.
+        VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        imageInfo.imageType = VK_IMAGE_TYPE_2D;
+        imageInfo.format = static_cast<VkFormat>(depthFormat);
+        imageInfo.extent = VkExtent3D{swapchainExtent.width, swapchainExtent.height, 1};
+        imageInfo.mipLevels = 1;
+        imageInfo.arrayLayers = 1;
+        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VmaAllocationCreateInfo allocationInfo{};
+        allocationInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VkImage rawImage = VK_NULL_HANDLE;
+        if (vmaCreateImage(allocator, &imageInfo, &allocationInfo,
+                           &rawImage, &depthAllocation, nullptr) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create depth image");
+        depthImage = vk::Image(rawImage);
+        depthImageView = device.createImageView(vk::ImageViewCreateInfo{
+            {}, depthImage, vk::ImageViewType::e2D, depthFormat, {},
+            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}});
+    }
+
+    void destroyDepthResources()
+    {
+        if (depthImageView)
+            device.destroyImageView(depthImageView);
+        if (depthImage)
+            vmaDestroyImage(allocator, static_cast<VkImage>(depthImage), depthAllocation);
+        depthImageView = nullptr;
+        depthImage = nullptr;
+        depthAllocation = nullptr;
     }
 
     void createCommandPool()
@@ -267,26 +337,160 @@ private:
         vmaDestroyBuffer(allocator, stagingBuffer, stagingAllocation);
     }
 
+    void createTexture()
+    {
+        // Decode the image file into CPU memory as four-channel RGBA pixels.
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        stbi_uc *pixels = stbi_load(TEXTURE_PATH, &width, &height, &channels, STBI_rgb_alpha);
+        if (!pixels)
+            throw std::runtime_error("Failed to load texture: " + std::string(TEXTURE_PATH));
+
+        // The staging buffer is temporary CPU-visible memory used for upload.
+        vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(width) * height * 4;
+        VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        stagingInfo.size = imageSize;
+        stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        stagingInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo stagingAllocationInfo{};
+        stagingAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        VkBuffer stagingBuffer = VK_NULL_HANDLE;
+        VmaAllocation stagingAllocation{};
+        if (vmaCreateBuffer(allocator, &stagingInfo, &stagingAllocationInfo,
+                            &stagingBuffer, &stagingAllocation, nullptr) != VK_SUCCESS)
+        {
+            stbi_image_free(pixels);
+            throw std::runtime_error("Failed to create texture staging buffer");
+        }
+
+        void *mapped = nullptr;
+        vmaMapMemory(allocator, stagingAllocation, &mapped);
+        // Copy the decoded pixels into the staging buffer.
+        std::memcpy(mapped, pixels, static_cast<size_t>(imageSize));
+        vmaUnmapMemory(allocator, stagingAllocation);
+        stbi_image_free(pixels);
+
+        // This GPU image will receive the staging upload and later be sampled.
+        VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        imageInfo.imageType = VK_IMAGE_TYPE_2D;
+        imageInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
+        imageInfo.extent = VkExtent3D{static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
+        imageInfo.mipLevels = 1;
+        imageInfo.arrayLayers = 1;
+        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VmaAllocationCreateInfo imageAllocationInfo{};
+        imageAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VkImage rawImage = VK_NULL_HANDLE;
+        if (vmaCreateImage(allocator, &imageInfo, &imageAllocationInfo,
+                           &rawImage, &textureAllocation, nullptr) != VK_SUCCESS)
+        {
+            vmaDestroyBuffer(allocator, stagingBuffer, stagingAllocation);
+            throw std::runtime_error("Failed to create texture image");
+        }
+        textureImage = vk::Image(rawImage);
+
+        // A one-time command buffer performs the upload and layout transitions.
+        vk::CommandBuffer copyCommandBuffer = device.allocateCommandBuffers(
+            vk::CommandBufferAllocateInfo{commandPool, vk::CommandBufferLevel::ePrimary, 1})[0];
+        copyCommandBuffer.begin(vk::CommandBufferBeginInfo{
+            vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+
+        // Images must be in transfer-destination layout before copying into them.
+        vk::ImageMemoryBarrier2 toTransfer{};
+        toTransfer.srcStageMask = vk::PipelineStageFlagBits2::eTopOfPipe;
+        toTransfer.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+        toTransfer.dstAccessMask = vk::AccessFlagBits2::eTransferWrite;
+        toTransfer.oldLayout = vk::ImageLayout::eUndefined;
+        toTransfer.newLayout = vk::ImageLayout::eTransferDstOptimal;
+        toTransfer.image = textureImage;
+        toTransfer.subresourceRange = vk::ImageSubresourceRange{
+            vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+        vk::DependencyInfo toTransferDependency{};
+        toTransferDependency.imageMemoryBarrierCount = 1;
+        toTransferDependency.pImageMemoryBarriers = &toTransfer;
+        copyCommandBuffer.pipelineBarrier2(toTransferDependency);
+        // Copy all pixels from the staging buffer into the GPU image.
+        copyCommandBuffer.copyBufferToImage(
+            vk::Buffer(stagingBuffer), textureImage,
+            vk::ImageLayout::eTransferDstOptimal,
+            vk::BufferImageCopy{
+                0, 0, 0,
+                vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                vk::Offset3D{0, 0, 0},
+                vk::Extent3D{static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1}});
+
+        // Make the uploaded image readable by the fragment shader.
+        vk::ImageMemoryBarrier2 toShader{};
+        toShader.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
+        toShader.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+        toShader.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader;
+        toShader.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
+        toShader.oldLayout = vk::ImageLayout::eTransferDstOptimal;
+        toShader.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        toShader.image = textureImage;
+        toShader.subresourceRange = toTransfer.subresourceRange;
+        vk::DependencyInfo toShaderDependency{};
+        toShaderDependency.imageMemoryBarrierCount = 1;
+        toShaderDependency.pImageMemoryBarriers = &toShader;
+        copyCommandBuffer.pipelineBarrier2(toShaderDependency);
+        copyCommandBuffer.end();
+
+        vk::SubmitInfo copySubmit{};
+        copySubmit.commandBufferCount = 1;
+        copySubmit.pCommandBuffers = &copyCommandBuffer;
+        graphicsQueue.submit(copySubmit);
+        graphicsQueue.waitIdle();
+        device.freeCommandBuffers(commandPool, copyCommandBuffer);
+        // The GPU image now owns the texture data, so the staging buffer can go.
+        vmaDestroyBuffer(allocator, stagingBuffer, stagingAllocation);
+
+        // An image view describes which image data and format shaders use.
+        textureImageView = device.createImageView(vk::ImageViewCreateInfo{
+            {}, textureImage, vk::ImageViewType::e2D, vk::Format::eR8G8B8A8Srgb,
+            {}, vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+        // The sampler controls filtering and UV behavior outside the 0..1 range.
+        vk::SamplerCreateInfo samplerInfo{};
+        samplerInfo.magFilter = vk::Filter::eLinear;
+        samplerInfo.minFilter = vk::Filter::eLinear;
+        samplerInfo.mipmapMode = vk::SamplerMipmapMode::eLinear;
+        samplerInfo.addressModeU = vk::SamplerAddressMode::eRepeat;
+        samplerInfo.addressModeV = vk::SamplerAddressMode::eRepeat;
+        samplerInfo.addressModeW = vk::SamplerAddressMode::eRepeat;
+        samplerInfo.maxLod = 1.0f;
+        textureSampler = device.createSampler(samplerInfo);
+    }
+
     void createRotationUniform()
     {
         // A uniform buffer lets the CPU provide a GLM rotation matrix to the
         // vertex shader without hard-coding the rotation in the shader source.
-        vk::DescriptorSetLayoutBinding rotationBinding{
-            0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex};
+        std::array<vk::DescriptorSetLayoutBinding, 2> bindings{
+            vk::DescriptorSetLayoutBinding{
+                0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex},
+            vk::DescriptorSetLayoutBinding{
+                1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}};
         descriptorSetLayout = device.createDescriptorSetLayout(
-            vk::DescriptorSetLayoutCreateInfo{{}, rotationBinding});
+            vk::DescriptorSetLayoutCreateInfo{{}, bindings});
 
-        vk::DescriptorPoolSize poolSize{vk::DescriptorType::eUniformBuffer, 1};
+        std::array<vk::DescriptorPoolSize, 2> poolSizes{
+            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 1},
+            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, 1}};
         vk::DescriptorPoolCreateInfo poolInfo{};
         poolInfo.maxSets = 1;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
+        poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
+        poolInfo.pPoolSizes = poolSizes.data();
         descriptorPool = device.createDescriptorPool(poolInfo);
         descriptorSet = device.allocateDescriptorSets(
             vk::DescriptorSetAllocateInfo{descriptorPool, descriptorSetLayout})[0];
 
         VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = sizeof(glm::mat2);
+        bufferInfo.size = sizeof(glm::mat4);
         bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VmaAllocationCreateInfo allocationInfo{};
@@ -590,6 +794,13 @@ private:
             vmaDestroyBuffer(allocator, static_cast<VkBuffer>(indexBuffer), indexBufferAllocation);
         if (rotationUniformBuffer)
             vmaDestroyBuffer(allocator, static_cast<VkBuffer>(rotationUniformBuffer), rotationUniformAllocation);
+        if (textureSampler)
+            device.destroySampler(textureSampler);
+        if (textureImageView)
+            device.destroyImageView(textureImageView);
+        if (textureImage)
+            vmaDestroyImage(allocator, static_cast<VkImage>(textureImage), textureAllocation);
+        destroyDepthResources();
         if (allocator)
             vmaDestroyAllocator(allocator);
         for (vk::ImageView view : swapchainImageViews)
