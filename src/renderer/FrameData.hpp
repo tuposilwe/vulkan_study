@@ -13,6 +13,22 @@ enum class TextureFilter
     Nearest, // picks the closest pixel: sharp blocks, for pixel art
 };
 
+// How an image fills its quad when their proportions differ.
+enum class TextureFit
+{
+    // The quad is widened or narrowed to the image's proportions. The whole
+    // image shows, undistorted, but the drawn width is scale.x times the
+    // image's width / height. For pictures and characters.
+    KeepAspect,
+    // The quad keeps exactly the size its matrix gives, and the image shows
+    // only its middle part with the quad's proportions. Undistorted, and
+    // the drawn size matches the transform's scale, so it suits physics
+    // bodies, whose collision box is that scale.
+    Crop,
+    // The quad keeps its size and the whole image is squeezed to fit.
+    Stretch,
+};
+
 // One textured quad to draw.
 struct QuadDraw
 {
@@ -25,6 +41,7 @@ struct QuadDraw
     // Multiplies the texture's colors. White leaves the image unchanged;
     // a lower alpha makes the whole quad see-through.
     glm::vec4 color{1.0f};
+    TextureFit fit = TextureFit::KeepAspect;
 };
 
 // How each line of a TextDraw sits around its position.

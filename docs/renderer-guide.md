@@ -495,7 +495,7 @@ flowchart LR
 The descriptor sets stay valid across the switch because the two pipeline layouts are *compatible*: they have the same set layouts and push constant ranges. Vulkan only disturbs bound sets when the layout differs.
 
 - **Draw order.** Text instances come after all sprites, so text is always on top.
-- **uvRect.** Each instance carries the offset and size of the part of its texture to show. Sprites use `(0, 0, 1, 1)`; a letter uses its atlas rectangle. Sprite sheets would use the same field.
+- **uvRect.** Each instance carries the offset and size of the part of its texture to show. Sprites use `(0, 0, 1, 1)`, or with `TextureFit::Crop` the middle part of the image that has the quad's proportions; a letter uses its atlas rectangle. Sprite sheets would use the same field.
 - **Limits.** Very thin details and sharp corners round off slightly, a property of single-channel distance fields. Letters outside ASCII and Latin-1 draw as `?`.
 
 ## 8. Swapchain recreation

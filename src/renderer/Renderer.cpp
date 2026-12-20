@@ -688,11 +688,34 @@ void Renderer::drawFrame(const FrameData &frame)
         if (texture.state == TextureSlot::State::Loading)
             continue;
         InstanceData instance{};
-        // The shader's quad is a unit square. Widen or narrow it to the
-        // image's proportions so pictures are not squashed. This scale is
-        // applied first, in the quad's own space, so rotation and the
-        // entity's scale act on the correctly shaped sprite.
-        instance.model = glm::scale(quad.model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
+        instance.model = quad.model;
+        if (quad.fit == TextureFit::KeepAspect)
+        {
+            // The shader's quad is a unit square. Widen or narrow it to the
+            // image's proportions so pictures are not squashed. This scale
+            // is applied first, in the quad's own space, so rotation and the
+            // entity's scale act on the correctly shaped sprite.
+            instance.model = glm::scale(quad.model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
+        }
+        else if (quad.fit == TextureFit::Crop)
+        {
+            // The quad's own proportions: the lengths of its x and y axes in
+            // the matrix. Rotation does not change those lengths.
+            float quadAspect = glm::length(glm::vec3(quad.model[0])) / glm::length(glm::vec3(quad.model[1]));
+            // Show the largest middle part of the image with the quad's
+            // proportions, by narrowing the texture coordinates. A wider
+            // image loses its sides, a taller one its top and bottom.
+            if (texture.aspectRatio > quadAspect)
+            {
+                float width = quadAspect / texture.aspectRatio;
+                instance.uvRect = {(1.0f - width) * 0.5f, 0.0f, width, 1.0f};
+            }
+            else
+            {
+                float height = texture.aspectRatio / quadAspect;
+                instance.uvRect = {0.0f, (1.0f - height) * 0.5f, 1.0f, height};
+            }
+        }
         instance.textureIndex = texture.arrayIndex;
         instance.samplerIndex = static_cast<uint32_t>(quad.filter);
         instance.color = quad.color;
