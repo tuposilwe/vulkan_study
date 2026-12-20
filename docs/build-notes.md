@@ -6,6 +6,10 @@
 cmake -S . -B build-mingw -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 cmake --build build-mingw
 .\build-mingw\bin\VulkanEngine.exe
+
+
+
+cmake --build build-mingw --clean-first
 ```
 
 This is a **Debug** build, the default. It turns on the Vulkan validation layers, which check every call and print mistakes, and it compiles without optimization so the debugger shows every variable.
