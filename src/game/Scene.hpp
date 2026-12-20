@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/Physics.hpp"
 #include "game/Transform.hpp"
 #include "renderer/FrameData.hpp"
 
@@ -20,6 +21,12 @@ struct Entity
     // Draw order. Higher layers are drawn later, so they appear on top.
     // Entities on the same layer keep the order they have in the scene.
     int layer = 0;
+    // Multiplies the texture's colors. Tints white quads any color.
+    glm::vec4 color{1.0f};
+    // The entity's Box2D body, or b2_nullBodyId if it is not simulated.
+    // Dynamic bodies move the entity: Game copies their position and
+    // rotation into transform after every physics update.
+    b2BodyId body = b2_nullBodyId;
 };
 
 // All entities in the current level.

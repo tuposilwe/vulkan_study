@@ -43,6 +43,13 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(vk_bootstrap)
 
+# Box2D 3.1.1 (2D rigid-body physics for the game layer) is vendored in
+# third_party/box2d: the library's CMakeLists.txt, LICENSE, include/ and src/
+# from the v3.1.1 release. As a subproject it builds only the library; its
+# samples and tests are skipped. To upgrade, replace those four with the
+# same parts of a newer release.
+add_subdirectory(${THIRD_PARTY_DIR}/box2d EXCLUDE_FROM_ALL)
+
 # ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
@@ -67,6 +74,7 @@ set(RENDERER_SOURCES
 )
 set(GAME_SOURCES
     ${SOURCE_DIR}/game/Game.cpp
+    ${SOURCE_DIR}/game/Physics.cpp
 )
 
 add_executable(VulkanEngine
@@ -94,6 +102,7 @@ target_link_libraries(VulkanEngine PRIVATE
     Vulkan::Vulkan
     glfw
     vk-bootstrap::vk-bootstrap
+    box2d::box2d
 )
 
 # Link the MinGW C++ runtime (libstdc++, libgcc, winpthread) into the
