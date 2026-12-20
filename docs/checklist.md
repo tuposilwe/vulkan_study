@@ -37,14 +37,21 @@ Suggested order: build the debug UI and GPU timing first. With them in place, ev
 - [x] Background decoding thread, so loading does not stall the game
 - [x] Unloading a texture frees it once the GPU has stopped using it (tracked by timeline value)
 
+### Text
+- [x] Signed distance field font atlas baked with stb_truetype, stored in the bindless array as `R8_UNORM` ([Font.cpp](../src/renderer/Font.cpp))
+- [x] A second pipeline for text (`text.frag`): sharp edges at any size with `fwidth`, and outlines
+- [x] Both pipelines share compatible layouts, so descriptor sets are bound once; the text draw starts at `firstInstance`
+- [x] Per-instance UV rectangle and color tint
+- [x] Screen-space (HUD) and world-space text, with left, center and right alignment
+
 ## Quick fixes
 - [ ] **Pipeline cache.** Save a `VkPipelineCache` to disk so later launches skip compiling the shaders into GPU code. About 30 lines.
-- [ ] **Vsync control.** Choose the present mode on purpose: FIFO (vsync) or MAILBOX (low latency), as a setting. vk-bootstrap picks it now, and the game runs uncapped.
+- [ ] **Vsync control.** Choose the present mode on purpose: FIFO (vsync) or MAILBOX (low latency), as a setting. vk-bootstrap picks it now, and the game runs uncapped (about 190 fps was measured).
 
 ## Biggest learning value
 - [ ] **Debug UI.** Dear ImGui with its Vulkan backend and dynamic rendering: frame time, texture count, and toggles for MSAA and filters.
 - [ ] **GPU timing.** Use timestamp queries (`vkCmdWriteTimestamp2`) around each pass to measure real GPU milliseconds.
-- [ ] **Render to texture and post-processing.** Draw the scene into an offscreen image, then run a second pass over it (bloom, color grading, a CRT effect, screen shake). Teaches:
+- [ ] **Render to texture and post-processing.** Draw the scene into an offscreen image, then run a second pass over it (bloom, color grading, a CRT effect, screen shake). This is the biggest Vulkan concept the project hasn't touched yet. Teaches:
   - [ ] multiple passes
   - [ ] sampling a render target in a shader
   - [ ] barriers between passes
@@ -56,19 +63,21 @@ Suggested order: build the debug UI and GPU timing first. With them in place, ev
 - [ ] **sRGB and gamma.** Choose sRGB or UNORM formats on purpose for the swapchain and for each texture. A mismatch makes colors too dark or washed out and makes blending look wrong. It matters even more once post-processing arrives.
 
 ## Useful later
-- [ ] **Push constants.** `Pipeline` supports them, but nothing uses them yet. They become useful once there is more than one draw (post-processing, particles, UI).
-- [ ] **More than one pipeline.** Additive blending (glow, fire) or custom effect shaders, and switching pipelines during a frame.
+- [ ] **Push constants.** The fastest way to send small per-draw data. `Pipeline` supports them, but nothing uses them yet. They become useful once there is more than one draw (post-processing, particles, UI).
+- [ ] **More pipelines and blend modes.** Sprites and text have their own pipelines now. Next: additive blending (glow, fire) or custom effect shaders for sprites.
 - [ ] **Stencil buffer.** Mask sprites: clip UI panels, shaped windows, light only inside an area. The 2D-friendly way to learn depth/stencil attachments.
 - [ ] **VRAM budget.** `VK_EXT_memory_budget` through VMA shows how much video memory is used against the limit. A good readout for the debug UI.
 - [ ] **Pipeline statistics queries.** Count the vertices and fragments the GPU processed. Pairs with GPU timing: one says how long, the other how much work.
 - [ ] **Shaders compiled by the build, with hot reload.** Edit a shader, save, and see the change without restarting. This means recreating pipelines safely while frames are in flight.
+- [ ] **More text effects.** Drop shadows and glow: another distance threshold in `text.frag`, sampled at an offset for a shadow.
+- [ ] **Multi-channel SDF (MSDF).** Three distance channels keep sharp corners that a single-channel field rounds off.
 - [ ] **Device-lost handling.** Recover cleanly, or at least report clearly, when the driver resets.
-- [ ] **Compressed textures.** BC7 loaded from KTX2 files, with mipmaps made in advance: a quarter of the memory, faster loads, and no blits at runtime.
+- [ ] **Compressed textures.** Each pixel takes 4 bytes of VRAM now. BC7 loaded from KTX2 files, with mipmaps made in advance: a quarter of the memory, faster loads, and no blits at runtime.
 
 ## Advanced, not needed at this size
-- [ ] Buffer device addresses or descriptor buffers
+- [ ] Buffer device addresses or descriptor buffers: the newest way to manage descriptors
 - [ ] Async compute on a separate queue
-- [ ] Recording command buffers on several threads
+- [ ] Recording command buffers on several threads: only pays off with many thousands of draws, and instancing already gives one draw per frame
 - [ ] Secondary command buffers: they only pay off together with multithreaded recording
 
 ## Left out on purpose

@@ -292,7 +292,7 @@ flowchart LR
     iN --> rN["instances[N-1]"]
 ```
 
-Each instance entry is 80 bytes: a 64-byte model matrix, a 4-byte texture index, a 4-byte sampler index, and 8 bytes of padding. The std430 layout used by storage buffers rounds the struct size up to a multiple of its largest alignment, 16 bytes. The C++ struct `InstanceData` has the same padding, and a `static_assert` checks its size.
+Each instance entry is 128 bytes: a 64-byte model matrix, a 16-byte UV rectangle (which part of the texture to show), a 16-byte color tint, a 16-byte outline color, a 4-byte texture index, a 4-byte sampler index, a 4-byte outline width, and 4 bytes of padding. Sprites leave the outline fields at zero. The std430 layout used by storage buffers rounds the struct size up to a multiple of its largest alignment, 16 bytes. The C++ struct `InstanceData` has the same padding, and a `static_assert` checks its size.
 
 ### How the texture array works ("bindless")
 
@@ -463,6 +463,40 @@ Decoding a large PNG or JPEG can take longer than a frame. `TextureLoader` owns 
 - **Cancelling.** `unloadTexture` removes queued requests for the name, so the thread does not decode images nobody wants. A decode already running finishes and is ignored.
 - **One thread.** Requests are decoded in order, so a small texture can wait behind a large one. More threads would load faster but use more memory at once.
 - **No Vulkan on the thread.** The loader only produces pixels. All Vulkan calls stay on the main thread, so there is no locking around Vulkan objects.
+
+### Text: SDF fonts and a second pipeline
+
+Text uses the same instance buffer, descriptor sets and vertex shader as sprites, but its own pipeline with its own fragment shader, `text.frag`. Every letter is one instanced quad that shows its rectangle of the font's atlas.
+
+```mermaid
+flowchart LR
+    ttf["fonts/FiraSans-Regular.ttf"] -->|"Font: stb_truetype renders a<br/>distance field per letter at 48 px"| atlas["atlas, R8_UNORM<br/>one byte per pixel: distance to the outline"]
+    atlas -->|"finishLoad, LinearR8"| slot["texture array slot"]
+    text["TextDraw 'Score: 10'"] -->|"Font::layout"| glyphs["one rectangle per letter<br/>+ its part of the atlas"]
+    glyphs -->|"appendText"| inst["InstanceData per letter:<br/>model, uvRect, color, outline"]
+    slot --> inst
+```
+
+**Signed distance fields.** A normal font atlas stores how much of each pixel a letter covers. Scaled up, those pixels turn into blur. An SDF atlas stores how far each pixel is from the letter's outline instead: 128 on the outline, more inside, less outside, reaching 0 at 8 pixels away. When the GPU filters between pixels, it blends distances, and blended distances still describe the outline accurately. `text.frag` draws everything above 128 as the letter, so edges stay sharp far above the 48-pixel bake size.
+
+- **Smooth edges at any size.** `fwidth(distance)` says how much the distance changes from one screen pixel to the next. `smoothstep` over that range gives about one pixel of soft edge whether the text is 12 or 300 pixels tall.
+- **Outlines for free.** The outline is the same test at a lower threshold: everything above `128 - outlineWidth` is outline, and the letter is drawn over it. `Font::outlineDistance` turns a width in pixels into those units. The field is only 8 pixels wide at the bake size, so outlines are limited to about 15% of the text size.
+- **A linear format.** Images use `R8G8B8A8_SRGB`: the GPU converts sRGB colors to linear values when sampling. Distances are not colors, and that conversion would bend them, so the atlas uses `R8_UNORM` (`TextureFormat::LinearR8`). One channel also takes a quarter of the memory.
+- **Always linear filtering.** Text ignores `TextureFilter`; nearest filtering would make the distances blocky.
+- **`discard` needs a device feature.** Compiled for Vulkan 1.3, `discard` becomes "demote to helper invocation": the pixel writes nothing but keeps running, so its neighbours' `fwidth` stays correct. That needs `shaderDemoteToHelperInvocation`, which `VulkanContext` enables. Without it, validation reports `VUID-VkShaderModuleCreateInfo-pCode-08740` when the text shader loads.
+- **Matching interfaces.** Both fragment shaders declare every value the shared vertex shader writes, including the outline that sprites ignore. Otherwise validation warns that the vertex shader's outputs go nowhere.
+
+**Two pipelines in one frame.** `createPipelines` builds the text pipeline from the sprite pipeline's config with only the fragment shader and one specialization constant changed. Recording then goes:
+
+1. Bind the descriptor sets, viewport, scissor and index buffer once. None of them belong to a pipeline, so they survive pipeline switches.
+2. Bind the sprite pipeline and draw instances `0` to `spriteCount`.
+3. Bind the text pipeline and draw `textCount` instances starting at `firstInstance = spriteCount`. `gl_InstanceIndex` counts from `firstInstance`, so the shader reads the letters' entries.
+
+The descriptor sets stay valid across the switch because the two pipeline layouts are *compatible*: they have the same set layouts and push constant ranges. Vulkan only disturbs bound sets when the layout differs.
+
+- **Draw order.** Text instances come after all sprites, so text is always on top.
+- **uvRect.** Each instance carries the offset and size of the part of its texture to show. Sprites use `(0, 0, 1, 1)`; a letter uses its atlas rectangle. Sprite sheets would use the same field.
+- **Limits.** Very thin details and sharp corners round off slightly, a property of single-channel distance fields. Letters outside ASCII and Latin-1 draw as `?`.
 
 ## 8. Swapchain recreation
 

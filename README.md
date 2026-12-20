@@ -71,11 +71,12 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │   │   ├── Buffer.*          GPU buffers with automatic cleanup and uploads
     │   │   ├── Texture.*         uploads pixels into a sampled GPU image with mipmaps
     │   │   ├── TextureLoader.*   decodes image files on a background thread
+    │   │   ├── Font.*            bakes a TrueType font into an atlas and lays out text
     │   │   ├── Pipeline.*        shader loading and graphics pipeline creation
     │   │   ├── Renderer.*        per-frame acquire, record, submit, present
     │   │   ├── FrameData.hpp     what to draw this frame, as plain data
     │   │   ├── DebugUtils.*      object names and command labels for RenderDoc
-    │   │   └── ThirdPartyImpl.cpp  compiles VMA and stb_image once
+    │   │   └── ThirdPartyImpl.cpp  compiles VMA, stb_image and stb_truetype once
     │   └── game/                 game logic, no Vulkan
     │       ├── Game.*            update(dt) and building the FrameData
     │       ├── Scene.hpp         entities in the world
@@ -83,7 +84,8 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │       └── Camera.hpp        2D pan and zoom
     ├── shaders/                  GLSL sources, compiled to SPIR-V by CMake
     ├── assets/textures/          images loaded at runtime
-    ├── third_party/              GLFW and stb_image
+    ├── assets/fonts/             fonts loaded at runtime (Fira Sans, OFL license)
+    ├── third_party/              GLFW, stb_image and stb_truetype
     └── docs/                     architecture, renderer guide, debugging, build notes
 
 The build puts the executable in bin/ inside the build folder. Compiled shaders go to bin/shaders and assets are copied to bin/assets, so the program runs from any working directory.

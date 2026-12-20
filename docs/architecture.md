@@ -90,10 +90,11 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `renderer/Buffer.*` | One GPU buffer plus its memory, freed automatically | Creating a buffer by hand takes 20 lines; this makes it one |
 | `renderer/Texture.*` | Turns decoded pixels into a GPU image the shader can sample, with mipmaps | Same reason: hides staging, mipmap generation, layout changes and queue handoff |
 | `renderer/TextureLoader.*` | Decodes image files on a background thread | Decoding a large image takes longer than a frame; doing it on the main thread would freeze the game |
+| `renderer/Font.*` | Bakes a TrueType font into a signed distance field atlas and lays out text as letter rectangles | All letters of a font share one texture, so all text draws in one instanced call, and SDF letters stay sharp at any size |
 | `renderer/Pipeline.*` | Loads shaders and builds the graphics pipeline | Pipeline creation is long and mostly fixed settings |
 | `renderer/FrameData.hpp` | Plain list of what to draw this frame | The contract between game and renderer |
 | `renderer/Renderer.*` | Runs one frame: wait, acquire, record, submit, present | The heart of the renderer; uses all the classes above |
-| `renderer/ThirdPartyImpl.cpp` | Compiles VMA and stb_image once | Single-header libraries need their code built in exactly one file |
+| `renderer/ThirdPartyImpl.cpp` | Compiles VMA, stb_image and stb_truetype once | Single-header libraries need their code built in exactly one file |
 | `game/Transform.hpp` | Position, rotation, scale, and their matrix | Every object needs one |
 | `game/Camera.hpp` | 2D pan and zoom | Moves the whole view without moving every object |
 | `game/Scene.hpp` | `Entity` and the list of entities | The game world as plain data |
@@ -228,7 +229,7 @@ All quads are drawn with **one draw call**. The GPU draws the same unit quad man
 
 ### Why one draw call matters
 
-Every draw call costs CPU time to record and GPU time to start. With one call per quad, 10,000 bullets would be 10,000 calls. With instancing it is one call no matter how many quads there are, and the per-quad cost is just 80 bytes written to a buffer.
+Every draw call costs CPU time to record and GPU time to start. With one call per quad, 10,000 bullets would be 10,000 calls. With instancing it is one call no matter how many quads there are, and the per-quad cost is just 128 bytes written to a buffer.
 
 ## 6. Inside one frame
 
@@ -391,6 +392,8 @@ External libraries:
 | Vulkan, GLM, VMA | Installed Vulkan SDK | GPU API, math, GPU memory allocation |
 | GLFW | `third_party/glfw` (prebuilt for MinGW) | Window and keyboard |
 | stb_image | `third_party/stb` | Decoding image files |
+| stb_truetype | `third_party/stb` | Rendering font letters into the atlas |
+| Fira Sans | `assets/fonts` (SIL Open Font License, `OFL.txt` next to it) | The default font |
 | vk-bootstrap | Downloaded by CMake | Shortens instance, device and swapchain setup |
 
 ## 11. How to add things
@@ -408,4 +411,8 @@ External libraries:
 | Pan or zoom the view | Change `camera_.position` or `camera_.zoom` in `Game::update()` |
 | Change an object's size | Set `transform.scale`. At scale 1 a sprite is 1 world unit tall and as wide as its image's proportions; the screen is 2 units tall at zoom 1 |
 | Add a shader | Put it in `shaders/` and list it in `SHADER_SOURCES` in `CMakeLists.txt` |
+| Draw text | Push a `TextDraw` into `frame.texts` in `Game::buildFrame()`. `TextSpace::Screen` uses window pixels for HUDs; `TextSpace::World` moves with the camera. Text draws on top of every quad |
+| Outline text | Set the `TextDraw`'s `outlineWidth` (same units as `size`) and `outlineColor` |
+| Use another font | Put the `.ttf` in `assets/fonts/` and set the `TextDraw`'s `font` to `"fonts/name.ttf"` |
+| Tint or fade a sprite | Set the `QuadDraw`'s `color`. White is unchanged; alpha below 1 makes it see-through |
 | Draw something other than quads | Extend `FrameData` with a new draw type and teach `Renderer` to draw it |
