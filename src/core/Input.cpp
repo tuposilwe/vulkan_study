@@ -25,6 +25,8 @@ int toGlfwKey(Key key)
         return GLFW_KEY_SPACE;
     case Key::Escape:
         return GLFW_KEY_ESCAPE;
+    case Key::R:
+        return GLFW_KEY_R;
     }
     return GLFW_KEY_UNKNOWN;
 }
