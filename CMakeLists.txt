@@ -75,6 +75,7 @@ set(RENDERER_SOURCES
 set(GAME_SOURCES
     ${SOURCE_DIR}/game/Game.cpp
     ${SOURCE_DIR}/game/Physics.cpp
+    ${SOURCE_DIR}/game/Silhouette.cpp
 )
 
 add_executable(VulkanEngine
