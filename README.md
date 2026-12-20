@@ -46,6 +46,7 @@ Expected startup output resembles:
     Transfer queue: family 1
     Swapchain: 1280x720
     Texture array: 16384 slots
+    MSAA: 4x
 
 Controls: the left and right arrow keys rotate the quad, and Escape quits.
 
@@ -63,7 +64,7 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │   │   └── FileSystem.*      finds shaders and assets next to the executable
     │   ├── renderer/             all Vulkan code
     │   │   ├── VulkanContext.*   instance, surface, GPU, device, queue, allocator
-    │   │   ├── Swapchain.*       swapchain, image views, resize
+    │   │   ├── Swapchain.*       swapchain, image views, MSAA image, resize
     │   │   ├── Buffer.*          GPU buffers with automatic cleanup and uploads
     │   │   ├── Texture.*         uploads pixels into a sampled GPU image with mipmaps
     │   │   ├── TextureLoader.*   decodes image files on a background thread

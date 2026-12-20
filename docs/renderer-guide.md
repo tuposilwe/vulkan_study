@@ -109,13 +109,38 @@ flowchart LR
     I0 --> V0["view 0"]
     I1 --> V1["view 1"]
     I2 --> V2["view 2"]
+    M["MSAA color image<br/>4 samples per pixel,<br/>shared by all frames"] -. "resolved into" .-> sc
 ```
 
 - **Images** belong to the presentation engine. The program never creates or destroys them individually.
 - **Image views** tell the pipeline how to read an image: format, 2D, color aspect. The program creates and destroys these.
+- **MSAA color image.** The scene is drawn into this multisampled image instead of the swapchain image directly. It has the swapchain's size and format, so it is rebuilt on resize. See "Anti-aliasing (MSAA)" below.
 - **No depth image.** 3D renderers add a depth image that stores how far away each pixel is. This renderer draws 2D sprites back to front instead, so it does not need one. Section 5 explains why.
 
 `recreate()` builds the new swapchain while passing in the old one, which lets the driver reuse resources, then destroys the old one.
+
+### Anti-aliasing (MSAA)
+
+A pixel is either inside a triangle or not, so the edge of a rotated sprite becomes a staircase of whole pixels. Multisample anti-aliasing (MSAA) tests coverage at several points per pixel instead of one:
+
+```mermaid
+flowchart LR
+    R["rasterizer: test 4 sample<br/>points per pixel"] --> FS["fragment shader runs<br/>once per pixel"]
+    FS --> S["its color is stored in<br/>each covered sample"]
+    S --> RES["end of rendering: resolve<br/>average the 4 samples"]
+    RES --> SC["swapchain image"]
+```
+
+An edge pixel whose samples are half inside the sprite resolves to half sprite color and half background, which is what makes the edge look smooth. The fragment shader still runs once per pixel, not once per sample, so the cost is mostly memory and fill rate, not shading.
+
+How the pieces fit together:
+
+- **Sample count.** `Swapchain` picks 4 samples per pixel, or fewer if `framebufferColorSampleCounts` does not allow 4. The startup line prints it as `MSAA: 4x`. The pipeline is built with the same count (`PipelineConfig::samples`); the two must match.
+- **The multisampled image.** One `MSAA color image`, with usage color attachment and transient attachment. Its samples are only needed during rendering, so the attachment's `storeOp` is don't care, and VMA prefers lazily allocated memory where the GPU has it (on tile-based mobile GPUs such an image may never get real memory).
+- **The resolve.** Dynamic Rendering does it for you: the color attachment points at the MSAA image, with `resolveMode = eAverage` and `resolveImageView` set to the swapchain image. When rendering ends, the GPU averages each pixel's samples into the swapchain image.
+- **Sharing between frames.** All frames in flight use the same MSAA image. Its barrier at the start of each frame waits for color-attachment writes from earlier frames, including their resolve, before this frame clears it.
+
+MSAA smooths the edges of geometry, which is what rotated quads need. It does not change pixels inside a sprite; those are already smoothed by the texture filter and mipmaps.
 
 ## 4. One frame in detail
 
@@ -176,13 +201,14 @@ Binary semaphores are on or off and are required by the swapchain. The timeline 
 flowchart TD
     A["begin command buffer"] --> U["record uploads of textures<br/>loaded since the last frame"]
     U --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
-    B --> D["beginRendering<br/>color: clear to background"]
+    B --> M["barrier: MSAA image<br/>Undefined to ColorAttachmentOptimal"]
+    M --> D["beginRendering<br/>color: MSAA image, clear to background<br/>resolve: swapchain image"]
     D --> E["bind pipeline<br/>alpha blending on"]
     E --> F["bind set 0: this slot's camera and instances<br/>bind set 1: the texture array"]
     F --> G["set viewport and scissor to window size"]
     G --> H["bind quad index buffer"]
     H --> draw["drawIndexed: 6 indices,<br/>one instance per quad"]
-    draw --> I["endRendering"]
+    draw --> I["endRendering<br/>resolve: average samples<br/>into the swapchain image"]
     I --> J["barrier: swapchain image<br/>ColorAttachmentOptimal to PresentSrc"]
     J --> K["end command buffer"]
 ```
@@ -446,7 +472,7 @@ flowchart TD
     trig2["acquire or present throws OutOfDateKHR"] --> flag["swapchainOutOfDate_ = true"] --> next["next drawFrame"] --> onResize
     onResize["onResize()"] --> w["device.waitIdle"]
     w --> f["free per-image command buffers<br/>and renderFinished semaphores"]
-    f --> r["swapchain.recreate()"]
+    f --> r["swapchain.recreate()<br/>new images, views and MSAA image"]
     r --> c["create per-image command buffers<br/>and semaphores for the new count"]
     c --> fmt{"color format changed?"}
     fmt -- yes --> p["rebuild pipeline"]

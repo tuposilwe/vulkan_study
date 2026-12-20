@@ -25,7 +25,7 @@ flowchart LR
 | Object | Name in a capture |
 |---|---|
 | Device, queue | Main device, Graphics and present queue |
-| Swapchain and its images | Swapchain, Swapchain image N, Swapchain image view N |
+| Swapchain and its images | Swapchain, Swapchain image N, Swapchain image view N, MSAA color image, MSAA color image view |
 | Pipeline | Sprite pipeline, Sprite pipeline layout |
 | Descriptor layouts and sets | Set 0 layout: camera and instances, Set 1 layout: texture array, Set 0: frame slot N, Set 1: texture array |
 | Buffers | Quad index buffer, Camera buffer slot N, Instance buffer slot N (with its capacity) |

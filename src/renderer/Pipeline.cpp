@@ -60,7 +60,11 @@ Pipeline::Pipeline(vk::Device device, const PipelineConfig &config)
     vk::PipelineRasterizationStateCreateInfo rasterizer{
         {}, false, false, vk::PolygonMode::eFill, vk::CullModeFlagBits::eNone,
         vk::FrontFace::eCounterClockwise, false, 0, 0, 0, 1.0f};
-    vk::PipelineMultisampleStateCreateInfo multisampling{{}, vk::SampleCountFlagBits::e1};
+    // With MSAA the rasterizer tests coverage at several points per pixel,
+    // so a triangle edge that covers 2 of 4 samples gives a half-covered
+    // pixel. The fragment shader still runs once per pixel; its color is
+    // stored in every covered sample.
+    vk::PipelineMultisampleStateCreateInfo multisampling{{}, config.samples};
     // Blending decides how a new pixel (source) combines with the pixel
     // already in the image (destination). Standard alpha blending is:
     //

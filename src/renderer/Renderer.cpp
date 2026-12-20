@@ -96,7 +96,8 @@ Renderer::Renderer(const Window &window)
 
     auto extent = swapchain_.extent();
     std::cout << "Swapchain: " << extent.width << "x" << extent.height << "\n"
-              << "Texture array: " << maxTextures_ << " slots\n";
+              << "Texture array: " << maxTextures_ << " slots\n"
+              << "MSAA: " << static_cast<uint32_t>(swapchain_.samples()) << "x\n";
 }
 
 Renderer::~Renderer()
@@ -484,6 +485,7 @@ void Renderer::createPipeline()
     config.vertexShader = FileSystem::shaderPath("triangle.vert.spv");
     config.fragmentShader = FileSystem::shaderPath("triangle.frag.spv");
     config.colorFormat = swapchain_.colorFormat();
+    config.samples = swapchain_.samples();
     config.descriptorSetLayouts = {frameSetLayout_, textureSetLayout_};
     // Quads are 2D sprites that may have transparent pixels. They blend with
     // what is behind them and are drawn back to front in FrameData order.
@@ -725,12 +727,39 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
     // color attachment: no depth image is needed because sprites are drawn
     // back to front.
     vk::RenderingAttachmentInfo color{};
-    color.imageView = swapchain_.imageView(imageIndex);
     color.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
     color.loadOp = vk::AttachmentLoadOp::eClear;
-    color.storeOp = vk::AttachmentStoreOp::eStore;
     color.clearValue = vk::ClearValue{vk::ClearColorValue{
         frame.clearColor.r, frame.clearColor.g, frame.clearColor.b, frame.clearColor.a}};
+    if (swapchain_.samples() != vk::SampleCountFlagBits::e1)
+    {
+        // MSAA: draw into the multisampled image. When rendering ends, the
+        // GPU resolves it: each pixel's samples are averaged and written to
+        // the swapchain image. Edge pixels that a triangle only partly
+        // covers get a blend of sprite and background, which is what makes
+        // edges smooth. The samples themselves are not needed afterwards,
+        // so they are not stored (storeOp don't care).
+        //
+        // The image is shared by every frame. Its barrier waits for color
+        // writes from earlier frames, including the previous resolve, before
+        // this frame clears it. Undefined as the old layout is fine because
+        // the clear replaces every sample.
+        imageBarrier(cmd, swapchain_.msaaImage(), vk::ImageAspectFlagBits::eColor,
+                     vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
+                     vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite,
+                     vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                     vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+        color.imageView = swapchain_.msaaImageView();
+        color.storeOp = vk::AttachmentStoreOp::eDontCare;
+        color.resolveMode = vk::ResolveModeFlagBits::eAverage;
+        color.resolveImageView = swapchain_.imageView(imageIndex);
+        color.resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+    }
+    else
+    {
+        color.imageView = swapchain_.imageView(imageIndex);
+        color.storeOp = vk::AttachmentStoreOp::eStore;
+    }
 
     vk::Extent2D extent = swapchain_.extent();
     cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color});

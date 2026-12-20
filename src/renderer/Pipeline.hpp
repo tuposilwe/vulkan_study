@@ -21,6 +21,8 @@ struct PipelineConfig
     std::filesystem::path vertexShader;
     std::filesystem::path fragmentShader;
     vk::Format colorFormat = vk::Format::eUndefined;
+    // Must match the samples of the color attachment it draws into.
+    vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
     // Layouts in set-number order: element 0 is set 0, and so on.
     std::vector<vk::DescriptorSetLayout> descriptorSetLayouts;
     // Push constants are small per-draw values, such as an object's transform.

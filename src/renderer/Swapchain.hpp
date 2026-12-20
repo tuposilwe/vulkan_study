@@ -9,7 +9,8 @@
 class VulkanContext;
 
 // Owns everything whose size follows the window: the swapchain, its image
-// views. Call recreate() after the window is resized.
+// views, and the multisampled color image used for anti-aliasing. Call
+// recreate() after the window is resized.
 class Swapchain
 {
 public:
@@ -29,10 +30,22 @@ public:
     vk::Image image(uint32_t index) const { return images_[index]; }
     vk::ImageView imageView(uint32_t index) const { return imageViews_[index]; }
 
+    // Samples per pixel for anti-aliasing (MSAA). 1 means MSAA is off and
+    // there is no multisampled image.
+    vk::SampleCountFlagBits samples() const { return samples_; }
+    // The multisampled image the scene is drawn into. At the end of
+    // rendering the GPU averages each pixel's samples into the swapchain
+    // image. One image is shared by all frames in flight; the barrier at
+    // the start of each frame orders them.
+    vk::Image msaaImage() const { return msaaImage_; }
+    vk::ImageView msaaImageView() const { return msaaImageView_; }
+
 private:
     void create(VkSwapchainKHR oldSwapchain);
     void createImageViews();
     void destroyImageViews();
+    void createMsaaImage();
+    void destroyMsaaImage();
 
     const VulkanContext &context_;
     vkb::Swapchain vkbSwapchain_{};
@@ -43,4 +56,9 @@ private:
     // the views that refer to them.
     std::vector<vk::Image> images_;
     std::vector<vk::ImageView> imageViews_;
+
+    vk::SampleCountFlagBits samples_ = vk::SampleCountFlagBits::e1;
+    vk::Image msaaImage_{};
+    VmaAllocation msaaAllocation_{};
+    vk::ImageView msaaImageView_{};
 };

@@ -86,7 +86,7 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `core/FileSystem.*` | Finds shaders and assets next to the executable, reads binary files | The game must run from any folder, not only from the source tree |
 | `renderer/VulkanCommon.hpp` | Includes Vulkan and VMA in the right order | One place to get the include order right |
 | `renderer/VulkanContext.*` | Instance, surface, GPU, device, queue, memory allocator | These live for the whole program and almost everything needs them |
-| `renderer/Swapchain.*` | Swapchain images and their views | These depend on window size and are rebuilt together on resize |
+| `renderer/Swapchain.*` | Swapchain images, their views, and the multisampled image for anti-aliasing | These depend on window size and are rebuilt together on resize |
 | `renderer/Buffer.*` | One GPU buffer plus its memory, freed automatically | Creating a buffer by hand takes 20 lines; this makes it one |
 | `renderer/Texture.*` | Turns decoded pixels into a GPU image the shader can sample, with mipmaps | Same reason: hides staging, mipmap generation, layout changes and queue handoff |
 | `renderer/TextureLoader.*` | Decodes image files on a background thread | Decoding a large image takes longer than a frame; doing it on the main thread would freeze the game |
