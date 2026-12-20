@@ -42,8 +42,10 @@ In VS Code, the default build task runs the build, and the "Run VulkanEngine" ta
 Expected startup output resembles:
 
     GPU: Quadro K620
-    Dynamic rendering, Synchronization 2, timeline semaphores and descriptor indexing enabled
+    Dynamic rendering, Synchronization 2, timeline semaphores and bindless descriptor indexing enabled
+    Transfer queue: family 1
     Swapchain: 1280x720
+    Texture array: 16384 slots
 
 Controls: the left and right arrow keys rotate the quad, and Escape quits.
 
@@ -63,7 +65,8 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │   │   ├── VulkanContext.*   instance, surface, GPU, device, queue, allocator
     │   │   ├── Swapchain.*       swapchain, image views, resize
     │   │   ├── Buffer.*          GPU buffers with automatic cleanup and uploads
-    │   │   ├── Texture.*         loads an image file into a sampled GPU image
+    │   │   ├── Texture.*         uploads pixels into a sampled GPU image with mipmaps
+    │   │   ├── TextureLoader.*   decodes image files on a background thread
     │   │   ├── Pipeline.*        shader loading and graphics pipeline creation
     │   │   ├── Renderer.*        per-frame acquire, record, submit, present
     │   │   ├── FrameData.hpp     what to draw this frame, as plain data

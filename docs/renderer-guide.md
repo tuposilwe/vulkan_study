@@ -12,7 +12,7 @@ The renderer uses Vulkan 1.3 with these features:
 | Vulkan-Hpp | The C API | C++ types and exceptions instead of raw structs and result codes |
 | vk-bootstrap | Hundreds of lines of setup | Picks a GPU, creates the device and the swapchain |
 | VMA | Manual memory type selection | Allocates GPU memory for buffers and images |
-| Descriptor indexing | One descriptor set and one bind per texture | All textures in one array, so every quad draws in a single instanced call |
+| Bindless descriptor indexing | One descriptor set and one bind per texture | All textures in one array, so every quad draws in a single instanced call, and textures load and unload while frames are in flight |
 
 ## 1. Class responsibilities
 
@@ -21,6 +21,7 @@ classDiagram
     class Renderer {
         drawFrame(FrameData)
         preloadTexture(name)
+        unloadTexture(name)
         onResize()
         waitIdle()
     }
@@ -29,6 +30,7 @@ classDiagram
         allocator()
         graphicsQueue()
         immediateSubmit(record)
+        maxBindlessTextures()
     }
     class Swapchain {
         recreate()
@@ -40,8 +42,8 @@ classDiagram
         layout()
     }
     class Texture {
+        image()
         imageView()
-        sampler()
     }
     class Buffer {
         write(data, size)
@@ -72,7 +74,7 @@ classDiagram
 flowchart TD
     A["vkb::InstanceBuilder<br/>require Vulkan 1.3<br/>validation layers + debug messenger"] --> B["glfwCreateWindowSurface<br/>Vulkan's handle to the window"]
     B --> C["vkb::PhysicalDeviceSelector<br/>a GPU that can present to the surface"]
-    C --> D["vkb::DeviceBuilder<br/>enable dynamicRendering,<br/>synchronization2, timelineSemaphore"]
+    C --> D["vkb::DeviceBuilder<br/>enable dynamicRendering,<br/>synchronization2, timelineSemaphore,<br/>descriptor indexing"]
     D --> E["get graphics queue<br/>and its family index"]
     E --> F["vmaCreateAllocator"]
     F --> G["transient command pool<br/>for one-time uploads"]
@@ -89,7 +91,9 @@ flowchart TD
 
 ### `immediateSubmit`
 
-Some work happens once, such as copying a texture into GPU memory. `immediateSubmit` takes a function that records commands, submits them, and waits for the GPU to finish before returning. It is simple and safe, but it stalls, so it is only used during loading.
+Some work happens once at startup, such as filling the quad's index buffer. `immediateSubmit` takes a function that records commands, submits them with a fence, and waits on that fence before returning. It waits only for its own commands, not for frames in flight.
+
+Textures do not use it. Their uploads are recorded into the frame's own command buffer, so loading a texture never makes the CPU wait (section 6, "Loading and unloading during play").
 
 ## 3. Window-sized resources: `Swapchain`
 
@@ -170,7 +174,8 @@ Binary semaphores are on or off and are required by the swapchain. The timeline 
 
 ```mermaid
 flowchart TD
-    A["begin command buffer"] --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
+    A["begin command buffer"] --> U["record uploads of textures<br/>loaded since the last frame"]
+    U --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
     B --> D["beginRendering<br/>color: clear to background"]
     D --> E["bind pipeline<br/>alpha blending on"]
     E --> F["bind set 0: this slot's camera and instances<br/>bind set 1: the texture array"]
@@ -237,12 +242,14 @@ flowchart LR
         b01["binding 1<br/>storage buffer<br/>Instance array"]
     end
     subgraph set1["Set 1: only one"]
-        b10["binding 0<br/>array of 256 textures<br/>partially bound"]
+        b10["binding 0<br/>array of up to 16384 texture2D<br/>partially bound, update after bind"]
+        b11["binding 1<br/>2 immutable samplers<br/>linear, nearest"]
     end
     b00 --> VS["triangle.vert"]
     b01 --> VS
     b10 --> FS["triangle.frag"]
-    VS -- "fragUV,<br/>flat textureIndex" --> FS
+    b11 --> FS
+    VS -- "fragUV,<br/>flat textureIndex, samplerIndex" --> FS
 ```
 
 ### How instancing works
@@ -254,43 +261,85 @@ flowchart LR
     draw["drawIndexed(6, N)"] --> i0["instance 0<br/>6 vertices"]
     draw --> i1["instance 1<br/>6 vertices"]
     draw --> iN["instance N-1<br/>6 vertices"]
-    i0 --> r0["instances[0]<br/>model, textureIndex"]
+    i0 --> r0["instances[0]<br/>model, textureIndex, samplerIndex"]
     i1 --> r1["instances[1]"]
     iN --> rN["instances[N-1]"]
 ```
 
-Each instance entry is 80 bytes: a 64-byte model matrix, a 4-byte texture index, and 12 bytes of padding. The std430 layout used by storage buffers rounds the struct size up to a multiple of its largest alignment, 16 bytes. The C++ struct `InstanceData` has the same padding, and a `static_assert` checks its size.
+Each instance entry is 80 bytes: a 64-byte model matrix, a 4-byte texture index, a 4-byte sampler index, and 8 bytes of padding. The std430 layout used by storage buffers rounds the struct size up to a multiple of its largest alignment, 16 bytes. The C++ struct `InstanceData` has the same padding, and a `static_assert` checks its size.
 
-### How the texture array works
+### How the texture array works ("bindless")
 
-Every loaded texture is written into one slot of a 256-entry array. The white fallback is always slot 0. The vertex shader passes the quad's index to the fragment shader as a `flat` value, so it is not blended between corners. The fragment shader samples `textures[nonuniformEXT(index)]`.
+Every loaded texture is written into one slot of a large array. The white fallback is always slot 0. The vertex shader passes the quad's texture index and sampler index to the fragment shader as `flat` values, so they are not blended between corners. The fragment shader pairs an image with a sampler and samples it:
 
-Two descriptor indexing features make this possible. Both are core in Vulkan 1.2, and `VulkanContext` checks for them and switches them on:
+```glsl
+texture(sampler2D(textures[nonuniformEXT(textureIndex)],
+                  samplers[nonuniformEXT(samplerIndex)]), uv)
+```
+
+Four descriptor indexing features make this work. All are core in Vulkan 1.2, and `VulkanContext` checks for them and switches them on:
 
 | Feature | Why it is needed |
 |---|---|
 | `shaderSampledImageArrayNonUniformIndexing` | Neighbouring pixels in one draw can use different indices. Without it, the index must be the same across a whole draw |
 | `descriptorBindingPartiallyBound` | Slots that were never filled are allowed in the array, as long as no quad uses them |
+| `descriptorBindingSampledImageUpdateAfterBind` | Slots may be written after the set was bound in a command buffer |
+| `descriptorBindingUpdateUnusedWhilePending` | Slots that no running frame reads may be written while frames are still executing on the GPU |
 
-### One place sets the array size
+The last two are what make it truly bindless. Without them, a descriptor set may not change while any frame using it is in flight, so adding a texture would mean waiting for the GPU to go idle. To use them, the binding gets the matching flags, its set layout gets `eUpdateAfterBindPool`, and the pool it comes from gets `eUpdateAfterBind`.
 
-The array size is set only in C++, by `Renderer::MAX_TEXTURES`. The fragment shader declares it as a specialization constant:
+### Images and samplers are separate
 
-```glsl
-layout(constant_id = 0) const uint MAX_TEXTURES = 1;   // placeholder
-layout(set = 1, binding = 0) uniform sampler2D textures[MAX_TEXTURES];
+The array holds `texture2D` entries, which are only pixels. Filtering settings live in a separate `sampler` array of two: linear (smooth, for photos and painted art) and nearest (sharp blocks, for pixel art). Each sprite picks one with `QuadDraw::filter`, which comes from `Entity::filter`.
+
+The samplers are **immutable**: they are passed in the set layout itself (`pImmutableSamplers`), so the set never needs a sampler write. They use clamp to edge, so linear filtering does not pull in pixels from a sprite's opposite edge.
+
+### Loading and unloading during play
+
+```mermaid
+sequenceDiagram
+    participant Game as Application / game
+    participant R as Renderer
+    participant GPU
+
+    Game->>R: draw "enemy.png" for the first time
+    R->>R: loader thread decodes it;<br/>its quads are skipped meanwhile
+    R->>R: take a slot from the free list,<br/>or the next unused one
+    R->>R: write the slot (update after bind:<br/>frames in flight keep running)
+    R->>GPU: copy on the transfer queue,<br/>mip blits at the start of the next frame
+    Note over GPU: frames 41, 42 use the slot
+    Game->>R: unloadTexture("enemy.png")
+    R->>R: move it to pendingReleases,<br/>tagged with timeline value 42
+    Note over R: next frames: read the timeline counter
+    GPU-->>R: timeline reaches 42
+    R->>R: point the slot at white,<br/>destroy the image,<br/>put the slot on the free list
 ```
 
-When the pipeline is built, `Renderer::createPipeline` passes `MAX_TEXTURES` as constant 0, and the driver compiles the shader with that value. The descriptor set layout uses the same C++ constant, so the shader's array and the layout cannot disagree. Changing the limit means changing one line.
+A texture cannot be destroyed the moment it is unloaded, because frames already submitted may still read it. So `unloadTexture` moves it to `pendingReleases_`, tagged with the timeline value of the most recent submitted frame. `releaseFinishedResources()` runs every frame. It reads the timeline counter, which does not wait, and destroys every pending texture whose value has been reached. Its slot is first pointed at the white texture, so a stale index draws white instead of reading a destroyed image. Then the slot goes on `freeTextureIndices_` for the next load.
+
+This is the same timeline semaphore that paces frames. Any GPU resource that must outlive the frames that use it can be released this way.
+
+### One place sets each array size
+
+The fragment shader declares both array sizes as specialization constants:
+
+```glsl
+layout(constant_id = 0) const uint MAX_TEXTURES = 1;    // placeholder
+layout(constant_id = 1) const uint SAMPLER_COUNT = 1;   // placeholder
+layout(set = 1, binding = 0) uniform texture2D textures[MAX_TEXTURES];
+layout(set = 1, binding = 1) uniform sampler samplers[SAMPLER_COUNT];
+```
+
+At startup the renderer sets `maxTextures_` to the smaller of the GPU's limit (`maxBindlessTextures()`, read from `VkPhysicalDeviceDescriptorIndexingProperties`) and `Renderer::TEXTURE_LIMIT`, 16384. `Renderer::createPipeline` passes `maxTextures_` and `SAMPLER_COUNT` as constants 0 and 1, and the driver compiles the shader with those values. The descriptor set layout uses the same two values, so the shader's arrays and the layout cannot disagree.
 
 ```mermaid
 flowchart LR
-    C["Renderer::MAX_TEXTURES"] --> L["descriptor set layout<br/>descriptorCount"]
+    GPU["GPU limit<br/>maxBindlessTextures()"] --> C["Renderer::maxTextures_"]
+    Cap["TEXTURE_LIMIT"] --> C
+    C --> L["descriptor set layout<br/>descriptorCount"]
     C --> S["PipelineConfig<br/>specialization constant 0"]
     S --> F["triangle.frag<br/>textures[MAX_TEXTURES]"]
 ```
-
-A texture is added to the array right after its upload. The upload waits for the whole GPU queue to go idle, so no in-flight frame is reading the array when it changes.
 
 ### Instance buffer size
 
@@ -306,19 +355,19 @@ flowchart LR
     pos --> m["instances[gl_InstanceIndex].model *"]
     m --> c["camera.viewProjection *"]
     c --> gl["gl_Position"]
-    uv --> frag["fragment shader:<br/>texture(textures[index], uv)"]
+    uv --> frag["fragment shader:<br/>texture(sampler2D(textures[t], samplers[s]), uv)"]
 ```
 
 ### What each descriptor piece is
 
-- **Descriptor set layout.** The shape of a set: "binding 0 is a uniform buffer for the vertex stage". There are two layouts, one per set.
-- **Descriptor pool.** Memory that descriptor sets come from. It is sized for 2 frame sets plus 1 texture-array set with 256 entries.
+- **Descriptor set layout.** The shape of a set: "binding 0 is a uniform buffer for the vertex stage". There are two layouts, one per set. The texture layout also holds the two immutable samplers.
+- **Descriptor pool.** Memory that descriptor sets come from. It is sized for 2 frame sets plus 1 texture-array set with `maxTextures_` images and 2 samplers, and created with `eUpdateAfterBind` so the texture set may change while in use.
 - **Descriptor set.** An actual filled-in set: "binding 0 is this buffer". There are 2 frame sets, one per slot, and 1 texture-array set.
 - **Pipeline layout.** Lists the set layouts the pipeline expects. There are no push constants.
 
 ### Why textures are in their own set
 
-Set 0 is per frame slot, because its buffers are rewritten every frame. The texture array is shared by every frame and only changes when a new texture loads. Keeping it in a separate set means there is one copy of it instead of one per slot.
+Set 0 is per frame slot, because its buffers are rewritten every frame. The texture array is shared by every frame and only changes when a texture loads or is released. Keeping it in a separate set means there is one copy of it instead of one per slot.
 
 ## 7. Memory: `Buffer` and `Texture`
 
@@ -337,7 +386,57 @@ flowchart TD
 - **Host-visible memory** is mapped once at creation and stays mapped, so `write()` is just a `memcpy`.
 - **Device-local memory** is the fastest for the GPU but the CPU cannot touch it. `Buffer::createDeviceLocal()` creates a staging buffer, copies with `immediateSubmit`, and frees the staging buffer when it goes out of scope.
 
-`Texture` follows the same staging pattern, with two extra barriers to move the image into transfer layout and then shader-read layout.
+`Texture` uses the same staging idea, but never waits. Its constructor takes pixels that `TextureLoader` already decoded, fills a staging buffer and creates an image with a full mip chain. The upload is then recorded in two halves, `recordCopy` and `recordMipmaps`. On one queue, `recordUpload` simply records both into the frame's command buffer:
+
+```mermaid
+flowchart TD
+    A["barrier: all mips<br/>Undefined to TransferDst"] --> B["copyBufferToImage<br/>staging to mip 0"]
+    B --> C{"more mips?"}
+    C -- yes --> D["barrier: mip i-1<br/>TransferDst to TransferSrc"]
+    D --> E["blitImage, linear filter<br/>mip i-1 to mip i, half size"]
+    E --> C
+    C -- no --> F["barrier: all mips<br/>to ShaderReadOnly,<br/>visible to the fragment shader"]
+```
+
+Each blit reads the level the previous step wrote, so a barrier between them turns that write into a readable source. The blits need a format that supports linear blits (`eBlitSrc`, `eBlitDst`, `eSampledImageFilterLinear`); the constructor checks this and falls back to one level if it is missing. Because the format is sRGB, the GPU averages pixels in linear light, which is the correct way to shrink an image.
+
+After submit, the staging buffer moves to `uploadReleases_`, tagged with that frame's timeline value, and `releaseFinishedResources()` frees it once the GPU gets there.
+
+### Uploading on a transfer queue
+
+Many GPUs have a queue family that can only copy (`VK_QUEUE_TRANSFER_BIT` without graphics). It drives separate copy hardware, so uploads there overlap with drawing. `VulkanContext` uses one if it exists; the startup line says `Transfer queue: family N`.
+
+Two things make this harder than one queue:
+
+1. **Blits are graphics work.** A transfer queue can copy but cannot run `vkCmdBlitImage`. So the copy into mip 0 runs on the transfer queue, and the mipmaps are built on the graphics queue.
+2. **Queue family ownership.** An image created with exclusive sharing belongs to one queue family at a time. To hand it over, the transfer side records a **release** barrier and the graphics side records a matching **acquire** barrier, with the same families and layouts. A semaphore must order the two submissions.
+
+```mermaid
+sequenceDiagram
+    participant T as Transfer queue (family 1)
+    participant S as transferTimeline_
+    participant G as Graphics queue (family 0)
+
+    T->>T: barrier: all mips Undefined to TransferDst
+    T->>T: copyBufferToImage: staging to mip 0
+    T->>T: release barrier: family 1 to 0
+    T->>S: signal value N
+    G->>S: wait for value N at the transfer stage
+    G->>G: acquire barrier: family 1 to 0
+    G->>G: blit mips, barrier to ShaderReadOnly
+    G->>G: draw sprites
+```
+
+The graphics submit waits on two semaphores: `imageAvailable` at the color-output stage, and the transfer timeline at the transfer stage. So only the mipmap blits wait for the copy; nothing else in the frame does. The transfer command buffer is freed together with the staging buffers, when the frame timeline passes the frame that waited for it.
+
+### Decoding on a background thread
+
+Decoding a large PNG or JPEG can take longer than a frame. `TextureLoader` owns one `std::jthread` that takes requests from a queue, decodes them with stb_image, and puts the pixels in a finished list. The main thread calls `takeFinished()` at the start of each frame, which never waits.
+
+- **Request ids.** Each request carries an id that is stored in the texture's slot. A result whose id no longer matches (the texture was unloaded, or unloaded and requested again) is ignored.
+- **Cancelling.** `unloadTexture` removes queued requests for the name, so the thread does not decode images nobody wants. A decode already running finishes and is ignored.
+- **One thread.** Requests are decoded in order, so a small texture can wait behind a large one. More threads would load faster but use more memory at once.
+- **No Vulkan on the thread.** The loader only produces pixels. All Vulkan calls stay on the main thread, so there is no locking around Vulkan objects.
 
 ## 8. Swapchain recreation
 

@@ -29,13 +29,19 @@ flowchart LR
 | Pipeline | Sprite pipeline, Sprite pipeline layout |
 | Descriptor layouts and sets | Set 0 layout: camera and instances, Set 1 layout: texture array, Set 0: frame slot N, Set 1: texture array |
 | Buffers | Quad index buffer, Camera buffer slot N, Instance buffer slot N (with its capacity) |
-| Textures | Texture &lt;file&gt;, Texture view &lt;file&gt;, Sampler &lt;file&gt;, plus the white fallback |
+| Textures | Texture &lt;file&gt;, Texture view &lt;file&gt;, plus the white fallback |
+| Samplers | Sampler linear, Sampler nearest |
+| Upload sync | Upload fence (only startup buffer uploads use it), Transfer timeline |
+| Queues and pools | Transfer queue, Transfer command pool, Transfer upload commands |
 | Sync objects | Frame timeline, Image available slot N, Render finished image N |
 | Command buffers | Frame commands image N, Upload commands |
 
 The command labels form this tree in RenderDoc's Event Browser:
 
     Frame, swapchain image 1
+    ├── Mipmaps for 1 texture      only in frames that load textures
+    │   ├── vkCmdPipelineBarrier2  acquire from the transfer queue
+    │   └── vkCmdBlitImage × (mip levels - 1), barriers
     ├── vkCmdPipelineBarrier2      undefined → color attachment
     ├── vkCmdBeginRendering
     │   └── Sprites: 3 instances
@@ -44,7 +50,7 @@ The command labels form this tree in RenderDoc's Event Browser:
     ├── vkCmdEndRendering
     └── vkCmdPipelineBarrier2      color attachment → present
 
-Texture uploads are labeled "Upload", but they run at startup, so a normal frame capture does not contain them.
+Texture copies run on the transfer queue, in a separate submission labeled "Copy N textures". RenderDoc shows it in the Event Browser next to the frame. The first frame that draws the texture builds its mipmaps under "Mipmaps for N textures". On a GPU without a transfer queue, the whole upload is in the frame under "Upload N textures". Capture the first frame after a new texture appears to see these. In the Texture Viewer, the Mip slider shows each level of the chain the blits built.
 
 ## Taking a capture
 
@@ -73,9 +79,9 @@ Press F12 in the game window, then close it. The capture is saved as captures\sp
 | Event Browser | Walk the label tree above. Click `vkCmdDrawIndexed` to make it the current event; every other panel then shows the state at that draw. |
 | Texture Viewer | See the swapchain image after the draw. On the Inputs tab, see `textures[]`, the whole texture array. Partially bound slots that were never written show as empty. |
 | Mesh Viewer | See the vertex shader output (VS Out) for each instance. This project has no vertex buffer: positions come from `gl_VertexIndex` and the instance buffer. |
-| Pipeline State | Check what the GPU actually used: blend state (src alpha, one minus src alpha), viewport and scissor, bound descriptor sets, and the value of specialization constant 0 (MAX_TEXTURES, 256). |
+| Pipeline State | Check what the GPU actually used: blend state (src alpha, one minus src alpha), viewport and scissor, bound descriptor sets, and the values of specialization constants 0 (MAX_TEXTURES, the texture array size) and 1 (SAMPLER_COUNT, 2). |
 | Resource Inspector | Find any object by its name, and see where it is used. |
-| Buffer view | Open "Instance buffer, slot N" and set the format to `mat4 model; uint textureIndex; uint pad[3];` to read every instance as a table row. |
+| Buffer view | Open "Instance buffer, slot N" and set the format to `mat4 model; uint textureIndex; uint samplerIndex; uint pad[2];` to read every instance as a table row. |
 
 To debug a single pixel, right-click it in the Texture Viewer and choose Debug Pixel. RenderDoc steps through the fragment shader for that pixel and shows which texture index it sampled.
 

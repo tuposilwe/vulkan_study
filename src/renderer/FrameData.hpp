@@ -5,14 +5,23 @@
 #include <string>
 #include <vector>
 
+// How a texture is filtered when it is drawn larger or smaller than its
+// pixel size.
+enum class TextureFilter
+{
+    Linear,  // blends neighbouring pixels: smooth, for photos and painted art
+    Nearest, // picks the closest pixel: sharp blocks, for pixel art
+};
+
 // One textured quad to draw.
 struct QuadDraw
 {
     glm::mat4 model{1.0f};
     // Path under the assets folder, such as "textures/krita.jfif". An empty
     // name draws plain white. The renderer loads each file once, the first
-    // time it is used, and keeps it for later frames.
+    // time it is used, and keeps it until Renderer::unloadTexture.
     std::string texture;
+    TextureFilter filter = TextureFilter::Linear;
 };
 
 // What the game asks the renderer to draw this frame. It is plain data with

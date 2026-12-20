@@ -88,7 +88,8 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `renderer/VulkanContext.*` | Instance, surface, GPU, device, queue, memory allocator | These live for the whole program and almost everything needs them |
 | `renderer/Swapchain.*` | Swapchain images and their views | These depend on window size and are rebuilt together on resize |
 | `renderer/Buffer.*` | One GPU buffer plus its memory, freed automatically | Creating a buffer by hand takes 20 lines; this makes it one |
-| `renderer/Texture.*` | Loads an image file into a GPU image the shader can sample | Same reason: hides staging, layout changes and sampler setup |
+| `renderer/Texture.*` | Turns decoded pixels into a GPU image the shader can sample, with mipmaps | Same reason: hides staging, mipmap generation, layout changes and queue handoff |
+| `renderer/TextureLoader.*` | Decodes image files on a background thread | Decoding a large image takes longer than a frame; doing it on the main thread would freeze the game |
 | `renderer/Pipeline.*` | Loads shaders and builds the graphics pipeline | Pipeline creation is long and mostly fixed settings |
 | `renderer/FrameData.hpp` | Plain list of what to draw this frame | The contract between game and renderer |
 | `renderer/Renderer.*` | Runs one frame: wait, acquire, record, submit, present | The heart of the renderer; uses all the classes above |
@@ -124,7 +125,7 @@ sequenceDiagram
     Ren->>Ren: semaphores, per-image command buffers
     App->>Game: construct, adds the starting entities
     App->>Game: buildFrame
-    App->>Ren: preloadTexture for each texture used
+    App->>Ren: preloadTexture for each texture used (decodes now, so the first frame shows everything)
     main->>App: run
 ```
 
@@ -223,7 +224,7 @@ All quads are drawn with **one draw call**. The GPU draws the same unit quad man
 |---|---|---|
 | Camera matrix | Uniform buffer, set 0 binding 0 | Same for every quad in a frame, so it is written once per frame |
 | Model matrix and texture index | Storage buffer, set 0 binding 1, one entry per quad | Different for every quad. A storage buffer can hold thousands of entries, and the shader indexes it with `gl_InstanceIndex` |
-| Textures | One array of up to 256 textures, set 1 | Images must be bound through a descriptor. Putting all of them in one array means nothing is rebound between quads; each quad just carries its index |
+| Textures | One array of up to 16384 textures and 2 shared samplers, set 1 | Images must be bound through a descriptor. Putting all of them in one array means nothing is rebound between quads; each quad just carries a texture index and a sampler index |
 
 ### Why one draw call matters
 
@@ -251,40 +252,47 @@ The CPU prepares frame N+1 while the GPU is still drawing frame N. That overlap 
 
 ## 7. Texture loading
 
+Each texture has a state: **Loading**, **Ready** or **Failed**.
+
 ```mermaid
-flowchart TD
-    req["textureSlot(name)"] --> found{"Already in<br/>the cache?"}
-    found -- yes --> ret["return its array index<br/>and aspect ratio"]
-    found -- no --> full{"256 textures<br/>already loaded?"}
-    full -- yes --> white1["warn, use white texture"]
-    full -- no --> load["Texture(context, assets/name)"]
-    load --> ok{"File loaded?"}
-    ok -- no --> white2["warn once, use white texture"]
-    ok -- yes --> ds["write it into the next free<br/>slot of the texture array"]
-    white1 --> store["store in cache"]
-    white2 --> store
-    ds --> store
-    store --> ret
+stateDiagram-v2
+    [*] --> Loading: first drawn, request sent to the loader thread
+    [*] --> Ready: preloadTexture (decodes and waits)
+    Loading --> Ready: decoded, put in a free array slot
+    Loading --> Failed: file missing or texture limit reached
+    Ready --> [*]: unloadTexture (freed once the GPU is done)
+    Loading --> [*]: unloadTexture (queued decode cancelled)
+    Failed --> [*]: unloadTexture
 ```
 
-Inside the `Texture` constructor:
+- **Loading:** quads using it are skipped, so they pop in a frame or two later instead of the game freezing.
+- **Ready:** drawn normally.
+- **Failed:** drawn white, and the file is not retried every frame.
+
+Nothing in loading a texture makes the game wait. The work is split over a thread and two GPU queues:
 
 ```mermaid
 sequenceDiagram
-    participant CPU
-    participant Staging as Staging buffer (CPU visible)
-    participant Image as GPU image (device local)
-    participant Q as Graphics queue
+    participant Main as Main thread
+    participant Loader as Loader thread
+    participant TQ as Transfer queue
+    participant GQ as Graphics queue
 
-    CPU->>CPU: stb_image decodes the file to RGBA pixels
-    CPU->>Staging: copy pixels
-    CPU->>Q: one-time command buffer
-    Q->>Image: barrier: Undefined to TransferDst
-    Staging->>Image: copyBufferToImage
-    Q->>Image: barrier: TransferDst to ShaderReadOnly
-    CPU->>Q: wait until done
-    CPU->>CPU: free staging buffer, create image view and sampler
+    Main->>Loader: request("enemy.png")
+    Note over Main: keeps drawing frames
+    Loader->>Loader: stb_image decodes the file
+    Loader-->>Main: DecodedImage (pixels)
+    Main->>Main: staging buffer + image with a full mip chain,<br/>write a free array slot
+    Main->>TQ: copy pixels to mip 0, release the image<br/>signals transfer timeline = N
+    Main->>GQ: frame: wait for transfer timeline N,<br/>acquire the image, blit the mips, draw
+    Note over Main: a few frames later the frame timeline passes this frame:<br/>free the staging buffer and transfer command buffer
 ```
+
+The copy runs on the transfer queue, which on most GPUs uses separate copy hardware, so it does not take time from drawing. Blits need a graphics queue, so the mipmaps are built at the start of the frame that first draws the texture. A semaphore makes that frame wait for the copy, but only the GPU waits, never the CPU. On a GPU without a transfer queue, the whole upload runs at the start of the frame instead.
+
+### Why mipmaps?
+
+A mipmap chain is a series of copies of the image, each half the size of the previous one, down to 1x1. When a sprite is drawn much smaller than its image, the GPU samples the copy closest to its on-screen size. Without mipmaps it would sample the full image and skip most of its pixels, so fine detail shimmers and flickers as the sprite moves. `Texture::recordMipmaps` builds the chain on the GPU with `vkCmdBlitImage`, each level filtered down from the one above.
 
 ### Why a staging buffer?
 
@@ -293,6 +301,10 @@ The fastest GPU memory cannot be written by the CPU at all. So the pixels go int
 ### Why cache textures by name?
 
 Loading an image means reading a file and waiting for the GPU. Doing that every frame would be very slow. The cache means each file is loaded once, no matter how many objects use it.
+
+### Unloading textures
+
+`Renderer::unloadTexture(name)` removes a texture from the cache, for example when leaving a level. The GPU may still be drawing frames that use it, so the image is destroyed a few frames later, when the timeline semaphore shows those frames are done. Its array slot is then reused by the next texture that loads. The renderer guide, section 6, shows the steps.
 
 ## 8. Window resize
 
@@ -387,6 +399,8 @@ External libraries:
 |---|---|
 | Add an object | Push an `Entity` in the `Game` constructor in `game/Game.cpp` |
 | Give it a picture | Put the image in `assets/textures/` and set the entity's `texture` to `"textures/name.png"`. PNG transparency is supported |
+| Draw pixel art crisp | Set the entity's `filter` to `TextureFilter::Nearest`. The default, `Linear`, smooths the image |
+| Free a level's textures | Call `renderer_.unloadTexture("textures/name.png")` from `Application`. It is safe while frames are in flight |
 | Put it in front of or behind others | Set the entity's `layer`. Higher layers draw on top; equal layers keep scene order |
 | Move it every frame | Change its `transform` in `Game::update()`, multiplying speeds by `deltaSeconds` |
 | Use a new key | Add it to `Key` in `core/Input.hpp` and to the switch in `core/Input.cpp` |

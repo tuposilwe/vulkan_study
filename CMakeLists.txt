@@ -52,6 +52,7 @@ set(RENDERER_SOURCES
     ${SOURCE_DIR}/renderer/Renderer.cpp
     ${SOURCE_DIR}/renderer/Swapchain.cpp
     ${SOURCE_DIR}/renderer/Texture.cpp
+    ${SOURCE_DIR}/renderer/TextureLoader.cpp
     ${SOURCE_DIR}/renderer/ThirdPartyImpl.cpp
     ${SOURCE_DIR}/renderer/VulkanContext.cpp
 )

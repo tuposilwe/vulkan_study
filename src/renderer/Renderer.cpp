@@ -36,12 +36,11 @@ void imageBarrier(vk::CommandBuffer cmd, vk::Image image, vk::ImageAspectFlags a
     cmd.pipelineBarrier2(vk::DependencyInfo{{}, {}, {}, barrier});
 }
 
-// Names a texture's image, view and sampler so RenderDoc lists them by file.
+// Names a texture's image and view so RenderDoc lists them by file.
 void nameTexture(vk::Device device, const Texture &texture, const std::string &name)
 {
     DebugUtils::setName(device, texture.image(), "Texture " + name);
     DebugUtils::setName(device, texture.imageView(), "Texture view " + name);
-    DebugUtils::setName(device, texture.sampler(), "Sampler " + name);
 }
 } // namespace
 
@@ -61,14 +60,33 @@ Renderer::Renderer(const Window &window)
                                                  vk::BufferUsageFlagBits::eIndexBuffer);
     DebugUtils::setName(device, quadIndexBuffer_.handle(), "Quad index buffer");
 
+    // Texture copies run on the transfer queue when there is one. They need
+    // their own command pool, since a pool belongs to one queue family, and
+    // their own timeline to tell the graphics queue when they are done.
+    if (context_.hasTransferQueue())
+    {
+        transferCommandPool_ = device.createCommandPool(vk::CommandPoolCreateInfo{
+            vk::CommandPoolCreateFlagBits::eTransient, context_.transferQueueFamily()});
+        vk::SemaphoreTypeCreateInfo timelineInfo{vk::SemaphoreType::eTimeline, 0};
+        transferTimeline_ = device.createSemaphore(vk::SemaphoreCreateInfo{{}, &timelineInfo});
+        DebugUtils::setName(device, transferCommandPool_, "Transfer command pool");
+        DebugUtils::setName(device, transferTimeline_, "Transfer timeline");
+    }
+
+    // Size the texture array from what this GPU allows, up to our own limit.
+    maxTextures_ = std::min(context_.maxBindlessTextures(), TEXTURE_LIMIT);
+
+    createSamplers();
     createDescriptors();
 
     // A 1x1 white texture for quads without a texture, or whose file failed
     // to load. It is stored under the empty name, always at array index 0.
     const uint32_t whitePixel = 0xFFFFFFFF;
-    TextureSlot white{std::make_unique<Texture>(context_, &whitePixel, 1, 1)};
+    TextureSlot white{};
+    white.texture = std::make_unique<Texture>(context_, &whitePixel, 1, 1);
     white.arrayIndex = nextTextureIndex_++;
     writeTextureDescriptor(white.arrayIndex, *white.texture);
+    pendingUploads_.push_back(white.texture.get());
     nameTexture(device, *white.texture, "white fallback");
     textures_.emplace("", std::move(white));
 
@@ -77,7 +95,8 @@ Renderer::Renderer(const Window &window)
     createPerImageResources();
 
     auto extent = swapchain_.extent();
-    std::cout << "Swapchain: " << extent.width << "x" << extent.height << "\n";
+    std::cout << "Swapchain: " << extent.width << "x" << extent.height << "\n"
+              << "Texture array: " << maxTextures_ << " slots\n";
 }
 
 Renderer::~Renderer()
@@ -88,12 +107,43 @@ Renderer::~Renderer()
     for (vk::Semaphore semaphore : imageAvailable_)
         device.destroySemaphore(semaphore);
     device.destroySemaphore(timelineSemaphore_);
+    if (transferTimeline_)
+        device.destroySemaphore(transferTimeline_);
+    // Destroying a pool frees every command buffer allocated from it.
+    if (transferCommandPool_)
+        device.destroyCommandPool(transferCommandPool_);
     device.destroyDescriptorPool(descriptorPool_);
     device.destroyDescriptorSetLayout(textureSetLayout_);
     device.destroyDescriptorSetLayout(frameSetLayout_);
+    for (vk::Sampler sampler : samplers_)
+        device.destroySampler(sampler);
     device.destroyCommandPool(commandPool_);
     // Buffers, textures, pipeline, swapchain and context clean up in their
     // own destructors after this body runs.
+}
+
+void Renderer::createSamplers()
+{
+    // A sampler is only a set of filtering rules, so a few shared ones cover
+    // every texture. Clamp to edge stops a sprite's opposite edge from
+    // bleeding in when its border pixels are filtered.
+    vk::SamplerCreateInfo info{};
+    info.addressModeU = vk::SamplerAddressMode::eClampToEdge;
+    info.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+    info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+    info.maxLod = vk::LodClampNone;
+
+    vk::Device device = context_.device();
+    info.magFilter = info.minFilter = vk::Filter::eLinear;
+    info.mipmapMode = vk::SamplerMipmapMode::eLinear;
+    samplers_[static_cast<size_t>(TextureFilter::Linear)] = device.createSampler(info);
+
+    info.magFilter = info.minFilter = vk::Filter::eNearest;
+    info.mipmapMode = vk::SamplerMipmapMode::eNearest;
+    samplers_[static_cast<size_t>(TextureFilter::Nearest)] = device.createSampler(info);
+
+    DebugUtils::setName(device, samplers_[static_cast<size_t>(TextureFilter::Linear)], "Sampler linear");
+    DebugUtils::setName(device, samplers_[static_cast<size_t>(TextureFilter::Nearest)], "Sampler nearest");
 }
 
 void Renderer::createDescriptors()
@@ -109,25 +159,42 @@ void Renderer::createDescriptors()
             1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex}};
     frameSetLayout_ = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{{}, frameBindings});
 
-    // Set 1, only one for the whole program. Binding 0 is an array of
-    // MAX_TEXTURES textures. "Partially bound" allows entries that were never
-    // written, so textures can be added one at a time as they load.
-    vk::DescriptorSetLayoutBinding textureBinding{
-        0, vk::DescriptorType::eCombinedImageSampler, MAX_TEXTURES, vk::ShaderStageFlagBits::eFragment};
-    vk::DescriptorBindingFlags textureBindingFlags = vk::DescriptorBindingFlagBits::ePartiallyBound;
+    // Set 1, only one for the whole program.
+    // Binding 0 is an array of maxTextures_ images. Its flags make it bindless:
+    // - partially bound: entries that were never written are allowed.
+    // - update after bind: entries may be written after the set was bound in
+    //   a command buffer.
+    // - update unused while pending: entries no running frame uses may be
+    //   written while frames are still executing on the GPU.
+    // Together they let a texture load mid-game without waiting for the GPU.
+    // Binding 1 holds the shared samplers. They are immutable: baked into
+    // the layout, so the set never needs a sampler write.
+    std::array<vk::DescriptorSetLayoutBinding, 2> textureBindings{
+        vk::DescriptorSetLayoutBinding{
+            0, vk::DescriptorType::eSampledImage, maxTextures_, vk::ShaderStageFlagBits::eFragment},
+        vk::DescriptorSetLayoutBinding{
+            1, vk::DescriptorType::eSampler, SAMPLER_COUNT, vk::ShaderStageFlagBits::eFragment, samplers_.data()}};
+    std::array<vk::DescriptorBindingFlags, 2> textureBindingFlags{
+        vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eUpdateAfterBind |
+            vk::DescriptorBindingFlagBits::eUpdateUnusedWhilePending,
+        vk::DescriptorBindingFlags{}};
     vk::DescriptorSetLayoutBindingFlagsCreateInfo textureFlagsInfo{textureBindingFlags};
-    vk::DescriptorSetLayoutCreateInfo textureLayoutInfo{{}, textureBinding};
+    vk::DescriptorSetLayoutCreateInfo textureLayoutInfo{
+        vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool, textureBindings};
     textureLayoutInfo.pNext = &textureFlagsInfo;
     textureSetLayout_ = device.createDescriptorSetLayout(textureLayoutInfo);
     DebugUtils::setName(device, frameSetLayout_, "Set 0 layout: camera and instances");
     DebugUtils::setName(device, textureSetLayout_, "Set 1 layout: texture array");
 
-    std::array<vk::DescriptorPoolSize, 3> poolSizes{
+    // A set whose layout allows update after bind must come from a pool
+    // created with the matching flag.
+    std::array<vk::DescriptorPoolSize, 4> poolSizes{
         vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, MAX_FRAMES_IN_FLIGHT},
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, MAX_FRAMES_IN_FLIGHT},
-        vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, MAX_TEXTURES}};
-    descriptorPool_ = device.createDescriptorPool(
-        vk::DescriptorPoolCreateInfo{{}, MAX_FRAMES_IN_FLIGHT + 1, poolSizes});
+        vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, maxTextures_},
+        vk::DescriptorPoolSize{vk::DescriptorType::eSampler, SAMPLER_COUNT}};
+    descriptorPool_ = device.createDescriptorPool(vk::DescriptorPoolCreateInfo{
+        vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind, MAX_FRAMES_IN_FLIGHT + 1, poolSizes});
 
     textureDescriptorSet_ = device.allocateDescriptorSets(
         vk::DescriptorSetAllocateInfo{descriptorPool_, textureSetLayout_})[0];
@@ -181,56 +248,234 @@ void Renderer::ensureInstanceCapacity(uint32_t slot, uint32_t count)
 
 void Renderer::writeTextureDescriptor(uint32_t arrayIndex, const Texture &texture)
 {
-    // Fill one entry of the texture array. This is only called right after a
-    // texture upload, and VulkanContext::immediateSubmit waits for the whole
-    // queue to go idle, so no submitted frame is still using this set.
-    vk::DescriptorImageInfo imageInfo{
-        texture.sampler(), texture.imageView(), vk::ImageLayout::eShaderReadOnlyOptimal};
+    // Fill one entry of the texture array. Frames on the GPU may be using
+    // this set right now. That is allowed because of the update-after-bind
+    // flags, as long as no running frame reads this entry: the index is
+    // either new or was freed only after its last frame finished.
+    vk::DescriptorImageInfo imageInfo{{}, texture.imageView(), vk::ImageLayout::eShaderReadOnlyOptimal};
     vk::WriteDescriptorSet write{textureDescriptorSet_, 0, arrayIndex, 1,
-                                 vk::DescriptorType::eCombinedImageSampler, &imageInfo};
+                                 vk::DescriptorType::eSampledImage, &imageInfo};
     context_.device().updateDescriptorSets(write, {});
 }
 
-const Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
+void Renderer::unloadTexture(const std::string &name)
+{
+    auto found = textures_.find(name);
+    if (name.empty() || found == textures_.end())
+        return;
+
+    // Still decoding: stop the loader from starting it. Its result, if it
+    // is already running, is ignored because the slot is gone.
+    if (found->second.state == TextureSlot::State::Loading)
+        loader_.cancel(name);
+
+    // Failed loads have no texture and use the white slot; just forget them.
+    if (found->second.texture)
+    {
+        // If it was never uploaded, drop the upload: recording it later
+        // would use a destroyed image.
+        std::erase(pendingUploads_, found->second.texture.get());
+        // nextTimelineValue_ is the value the most recent frame will signal.
+        // Frames submitted after this call no longer use the texture, so
+        // once that value is reached the GPU is done with it.
+        pendingReleases_.push_back(PendingRelease{
+            std::move(found->second.texture), found->second.arrayIndex, nextTimelineValue_});
+    }
+    textures_.erase(found);
+    releaseFinishedResources();
+}
+
+void Renderer::releaseFinishedResources()
+{
+    if (pendingReleases_.empty() && uploadReleases_.empty())
+        return;
+
+    // Reading the timeline counter does not wait; it says how far the GPU got.
+    uint64_t completed = context_.device().getSemaphoreCounterValue(timelineSemaphore_);
+
+    // Uploads the GPU has already run. Erasing an entry destroys its
+    // staging buffers; its transfer command buffer is freed by hand.
+    std::erase_if(uploadReleases_, [&](const UploadRelease &release)
+                  {
+        if (release.timelineValue > completed)
+            return false;
+        if (release.transferCommands)
+            context_.device().freeCommandBuffers(transferCommandPool_, release.transferCommands);
+        return true; });
+
+    const Texture &white = *textures_.at("").texture;
+    std::erase_if(pendingReleases_, [&](PendingRelease &pending)
+                  {
+        if (pending.timelineValue > completed)
+            return false;
+        // Point the slot at the white texture before destroying the image,
+        // so the array never refers to a destroyed view. A stale index then
+        // draws white instead of crashing the GPU.
+        writeTextureDescriptor(pending.arrayIndex, white);
+        freeTextureIndices_.push_back(pending.arrayIndex);
+        return true; });
+}
+
+Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
 {
     auto found = textures_.find(name);
     if (found != textures_.end())
         return found->second;
 
-    // Failed or over-limit entries use array index 0, the white texture,
-    // which is square, so their aspect ratio stays 1.
+    // First use: hand the file to the loader thread and carry on. Decoding a
+    // large image can take longer than a frame, so the main thread must not
+    // do it. Quads using the texture are skipped until processFinishedLoads
+    // sees the result.
     TextureSlot slot{};
-    if (nextTextureIndex_ >= MAX_TEXTURES)
-    {
-        std::cerr << "Texture limit of " << MAX_TEXTURES << " reached, drawing \"" << name << "\" white\n";
-    }
-    else
-    {
-        try
-        {
-            slot.texture = std::make_unique<Texture>(context_, FileSystem::assetPath(name));
-            slot.arrayIndex = nextTextureIndex_++;
-            writeTextureDescriptor(slot.arrayIndex, *slot.texture);
-            nameTexture(context_.device(), *slot.texture, name);
-            slot.aspectRatio = static_cast<float>(slot.texture->width()) /
-                               static_cast<float>(slot.texture->height());
-        }
-        catch (const std::exception &e)
-        {
-            // A missing image should not crash the game. Warn once and
-            // remember the failure so the file is not retried every frame.
-            std::cerr << e.what() << ", drawing it white\n";
-            slot = TextureSlot{};
-        }
-    }
+    slot.state = TextureSlot::State::Loading;
+    slot.requestId = ++nextRequestId_;
+    loader_.request(name, FileSystem::assetPath(name), slot.requestId);
     // References to unordered_map elements stay valid when the map grows,
     // so callers may keep this reference for the rest of the frame.
     return textures_.emplace(name, std::move(slot)).first->second;
 }
 
+void Renderer::finishLoad(const std::string &name, TextureSlot &slot, const DecodedImage &image)
+{
+    // Failed entries keep array index 0, the white texture, which is square,
+    // so their aspect ratio stays 1. They are remembered, so a missing file
+    // is not retried every frame.
+    auto fail = [&](const std::string &reason)
+    {
+        std::cerr << reason << ", drawing \"" << name << "\" white\n";
+        slot = TextureSlot{};
+        slot.state = TextureSlot::State::Failed;
+    };
+
+    if (!image.error.empty())
+        return fail(image.error);
+
+    releaseFinishedResources();
+    if (freeTextureIndices_.empty() && nextTextureIndex_ >= maxTextures_)
+        return fail("Texture limit of " + std::to_string(maxTextures_) + " reached");
+
+    try
+    {
+        // Copies the pixels into a staging buffer and creates the image. No
+        // GPU work runs yet, so this is quick.
+        slot.texture = std::make_unique<Texture>(context_, image.pixels.data(), image.width, image.height);
+    }
+    catch (const std::exception &e)
+    {
+        return fail(e.what());
+    }
+
+    // Reuse a released slot first, so the array stays compact.
+    if (!freeTextureIndices_.empty())
+    {
+        slot.arrayIndex = freeTextureIndices_.back();
+        freeTextureIndices_.pop_back();
+    }
+    else
+    {
+        slot.arrayIndex = nextTextureIndex_++;
+    }
+    writeTextureDescriptor(slot.arrayIndex, *slot.texture);
+    nameTexture(context_.device(), *slot.texture, name);
+    // The pixels wait in a staging buffer; the next frame uploads them
+    // before it draws.
+    pendingUploads_.push_back(slot.texture.get());
+    slot.aspectRatio = static_cast<float>(slot.texture->width()) /
+                       static_cast<float>(slot.texture->height());
+    slot.state = TextureSlot::State::Ready;
+}
+
+void Renderer::processFinishedLoads()
+{
+    for (const DecodedImage &image : loader_.takeFinished())
+    {
+        // The texture may have been unloaded, or unloaded and requested
+        // again, while it was decoding. Only the newest request counts.
+        auto found = textures_.find(image.name);
+        if (found == textures_.end() || found->second.state != TextureSlot::State::Loading ||
+            found->second.requestId != image.requestId)
+            continue;
+        finishLoad(image.name, found->second, image);
+    }
+}
+
 void Renderer::preloadTexture(const std::string &name)
 {
-    textureSlot(name);
+    auto found = textures_.find(name);
+    if (found != textures_.end() && found->second.state != TextureSlot::State::Loading)
+        return;
+
+    // Decode right here, waiting for it. A queued background decode of the
+    // same file is cancelled, and a new request id makes a running one out
+    // of date.
+    loader_.cancel(name);
+    TextureSlot &slot = found != textures_.end() ? found->second : textures_[name];
+    slot.state = TextureSlot::State::Loading;
+    slot.requestId = ++nextRequestId_;
+    finishLoad(name, slot, TextureLoader::decode(name, FileSystem::assetPath(name), slot.requestId));
+}
+
+vk::CommandBuffer Renderer::submitTransferUploads()
+{
+    vk::Device device = context_.device();
+    vk::CommandBuffer cmd = device.allocateCommandBuffers(
+        vk::CommandBufferAllocateInfo{transferCommandPool_, vk::CommandBufferLevel::ePrimary, 1})[0];
+    DebugUtils::setName(device, cmd, "Transfer upload commands");
+
+    // Copy each texture's pixels into its mip 0, then release the image to
+    // the graphics queue family, which builds the mipmaps.
+    cmd.begin(vk::CommandBufferBeginInfo{vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    {
+        DebugUtils::Label label(cmd, "Copy " + std::to_string(pendingUploads_.size()) +
+                                         (pendingUploads_.size() == 1 ? " texture" : " textures"),
+                                {0.2f, 0.6f, 1.0f, 1.0f});
+        for (Texture *texture : pendingUploads_)
+        {
+            texture->recordCopy(cmd);
+            texture->recordRelease(cmd, context_.transferQueueFamily(), context_.graphicsQueueFamily());
+        }
+    }
+    cmd.end();
+
+    // Signal the transfer timeline when the copies are done. The graphics
+    // submit of this frame waits for that value.
+    uint64_t value = ++transferTimelineValue_;
+    vk::CommandBufferSubmitInfo command{cmd};
+    vk::SemaphoreSubmitInfo signal{transferTimeline_, value, vk::PipelineStageFlagBits2::eAllCommands};
+    context_.transferQueue().submit2(vk::SubmitInfo2{{}, {}, command, signal});
+    return cmd;
+}
+
+void Renderer::recordTextureUploads(vk::CommandBuffer cmd)
+{
+    if (pendingUploads_.empty())
+        return;
+
+    // Uploads go at the start of the frame's own command buffer, before
+    // rendering begins (copies and blits are not allowed inside rendering).
+    // Each upload ends with a barrier into the fragment shader, so the draw
+    // later in this command buffer sees the finished image. Nothing on the
+    // CPU waits for this work.
+    bool copiedOnTransferQueue = context_.hasTransferQueue();
+    std::string count = std::to_string(pendingUploads_.size()) +
+                        (pendingUploads_.size() == 1 ? " texture" : " textures");
+    DebugUtils::Label label(cmd, (copiedOnTransferQueue ? "Mipmaps for " : "Upload ") + count,
+                            {0.2f, 0.6f, 1.0f, 1.0f});
+    for (Texture *texture : pendingUploads_)
+    {
+        if (copiedOnTransferQueue)
+        {
+            // The transfer queue already copied the pixels and released the
+            // image. Take ownership, then build the mipmaps here, because
+            // blits need a graphics queue.
+            texture->recordAcquire(cmd, context_.transferQueueFamily(), context_.graphicsQueueFamily());
+            texture->recordMipmaps(cmd);
+        }
+        else
+        {
+            texture->recordUpload(cmd);
+        }
+    }
 }
 
 void Renderer::createPipeline()
@@ -244,9 +489,10 @@ void Renderer::createPipeline()
     // what is behind them and are drawn back to front in FrameData order.
     // Instances are drawn in instance order, so the order is kept.
     config.alphaBlend = true;
-    // Size the shader's texture array from the same constant the descriptor
-    // layout uses, so the two always match.
-    config.specializationConstants = {{MAX_TEXTURES_CONSTANT_ID, MAX_TEXTURES}};
+    // Size the shader's arrays from the same values the descriptor layout
+    // uses, so the two always match.
+    config.specializationConstants = {{MAX_TEXTURES_CONSTANT_ID, maxTextures_},
+                                      {SAMPLER_COUNT_CONSTANT_ID, SAMPLER_COUNT}};
     config.debugName = "Sprite pipeline";
     pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
@@ -325,12 +571,17 @@ void Renderer::drawFrame(const FrameData &frame)
 
     // Step 1: turn every quad into an instance: its final model matrix and
     // its index in the texture array. A texture used for the first time is
-    // loaded here, before this frame's GPU work starts.
+    // sent to the loader thread, and its quads appear once it is decoded.
+    // A decoded texture's upload is recorded in step 6.
+    processFinishedLoads();
     instances_.clear();
     instances_.reserve(frame.quads.size());
     for (const QuadDraw &quad : frame.quads)
     {
         const TextureSlot &texture = textureSlot(quad.texture);
+        // Still decoding on the loader thread: leave it out of this frame.
+        if (texture.state == TextureSlot::State::Loading)
+            continue;
         InstanceData instance{};
         // The shader's quad is a unit square. Widen or narrow it to the
         // image's proportions so pictures are not squashed. This scale is
@@ -338,6 +589,7 @@ void Renderer::drawFrame(const FrameData &frame)
         // entity's scale act on the correctly shaped sprite.
         instance.model = glm::scale(quad.model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
         instance.textureIndex = texture.arrayIndex;
+        instance.samplerIndex = static_cast<uint32_t>(quad.filter);
         instances_.push_back(instance);
     }
     uint32_t instanceCount = static_cast<uint32_t>(instances_.size());
@@ -351,6 +603,8 @@ void Renderer::drawFrame(const FrameData &frame)
         if (device.waitSemaphores(vk::SemaphoreWaitInfo{{}, timelineSemaphore_, frameTimelineValues_[currentFrame_]}, UINT64_MAX) != vk::Result::eSuccess)
             throw std::runtime_error("Failed to wait for frame timeline value");
     }
+    // The GPU has made progress, so textures unloaded earlier may now be free.
+    releaseFinishedResources();
 
     // Step 3: ask the swapchain for an image to draw into. The call returns
     // the index at once; imageAvailable is signaled later, when the image is
@@ -386,6 +640,12 @@ void Renderer::drawFrame(const FrameData &frame)
     }
 
     // Step 6: record this frame's commands into the image's command buffer.
+    // With a transfer queue, the copies of new textures are submitted there
+    // first. This frame's graphics work then waits for them (step 7).
+    vk::CommandBuffer transferCommands{};
+    if (!pendingUploads_.empty() && context_.hasTransferQueue())
+        transferCommands = submitTransferUploads();
+
     vk::CommandBuffer cmd = commandBuffers_[imageIndex];
     cmd.reset();
     recordCommandBuffer(cmd, imageIndex, frame, instanceCount);
@@ -394,15 +654,31 @@ void Renderer::drawFrame(const FrameData &frame)
     // then signals renderFinished for presentation and the next timeline
     // value so the CPU can later tell when this frame is done.
     uint64_t signalValue = ++nextTimelineValue_;
-    vk::SemaphoreSubmitInfo wait{imageAvailable_[currentFrame_], 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput};
+    // If texture copies ran on the transfer queue, also wait for them, but
+    // only at the transfer stage, where the mipmap blits start.
+    std::vector<vk::SemaphoreSubmitInfo> waits{
+        vk::SemaphoreSubmitInfo{imageAvailable_[currentFrame_], 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput}};
+    if (transferCommands)
+        waits.push_back(vk::SemaphoreSubmitInfo{transferTimeline_, transferTimelineValue_, vk::PipelineStageFlagBits2::eTransfer});
     vk::CommandBufferSubmitInfo command{cmd};
     std::array<vk::SemaphoreSubmitInfo, 2> signals{
         vk::SemaphoreSubmitInfo{renderFinished_[imageIndex], 0, vk::PipelineStageFlagBits2::eAllGraphics},
         vk::SemaphoreSubmitInfo{timelineSemaphore_, signalValue, vk::PipelineStageFlagBits2::eAllGraphics}};
-    context_.graphicsQueue().submit2(vk::SubmitInfo2{{}, wait, command, signals});
+    context_.graphicsQueue().submit2(vk::SubmitInfo2{{}, waits, command, signals});
     // Remember which timeline value marks the end of this frame, for both
     // the slot and the image, then move on to the other slot.
     frameTimelineValues_[currentFrame_] = signalValue;
+    // This frame carried the pending uploads. Their staging buffers and the
+    // transfer command buffer must live until the GPU finishes it, so they
+    // are freed by timeline value.
+    if (!pendingUploads_.empty())
+    {
+        UploadRelease release{{}, transferCommands, signalValue};
+        for (Texture *texture : pendingUploads_)
+            release.stagingBuffers.push_back(texture->takeStagingBuffer());
+        uploadReleases_.push_back(std::move(release));
+        pendingUploads_.clear();
+    }
     imageTimelineValues_[imageIndex] = signalValue;
     currentFrame_ = (currentFrame_ + 1) % MAX_FRAMES_IN_FLIGHT;
 
@@ -433,6 +709,8 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
     // the end of a command buffer.
     DebugUtils::beginLabel(cmd, "Frame, swapchain image " + std::to_string(imageIndex),
                            {0.9f, 0.9f, 0.9f, 1.0f});
+
+    recordTextureUploads(cmd);
 
     // Prepare the swapchain image for color writes. The source stage is
     // color attachment output because that is the stage the submit waits on

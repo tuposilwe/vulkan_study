@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/Transform.hpp"
+#include "renderer/FrameData.hpp"
 
 #include <string>
 #include <vector>
@@ -14,6 +15,8 @@ struct Entity
     // Image under the assets folder, such as "textures/krita.jfif".
     // Leave it empty to draw a plain white quad.
     std::string texture;
+    // Linear for smooth images, Nearest for crisp pixel art.
+    TextureFilter filter = TextureFilter::Linear;
     // Draw order. Higher layers are drawn later, so they appear on top.
     // Entities on the same layer keep the order they have in the scene.
     int layer = 0;

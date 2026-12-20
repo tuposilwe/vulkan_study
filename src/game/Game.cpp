@@ -54,6 +54,6 @@ FrameData Game::buildFrame(float aspectRatio) const
                      { return a->layer < b->layer; });
 
     for (const Entity *entity : ordered)
-        frame.quads.push_back(QuadDraw{entity->transform.matrix(), entity->texture});
+        frame.quads.push_back(QuadDraw{entity->transform.matrix(), entity->texture, entity->filter});
     return frame;
 }

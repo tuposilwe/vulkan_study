@@ -8,6 +8,7 @@ layout(location = 0) out vec2 fragUV;
 // "flat" means the value is not interpolated across the triangle. Every pixel
 // of a quad gets exactly its quad's texture index.
 layout(location = 1) flat out uint fragTextureIndex;
+layout(location = 2) flat out uint fragSamplerIndex;
 
 // The camera matrix is shared by every quad drawn this frame. The CPU writes
 // it into a uniform buffer once per frame.
@@ -16,16 +17,16 @@ layout(set = 0, binding = 0) uniform CameraUniform
     mat4 viewProjection;
 } camera;
 
-// Per-quad data. Must match InstanceData in src/renderer/Renderer.cpp:
+// Per-quad data. Must match InstanceData in src/renderer/Renderer.hpp:
 // std430 rounds the struct up to 80 bytes, a multiple of the mat4's 16-byte
-// alignment, so three padding values follow the index.
+// alignment, so two padding values follow the indices.
 struct Instance
 {
     mat4 model;          // position, rotation, scale and image proportions
     uint textureIndex;   // which entry of the texture array to sample
+    uint samplerIndex;   // which shared sampler: 0 linear, 1 nearest
     uint pad0;
     uint pad1;
-    uint pad2;
 };
 
 // A storage buffer can be large and is indexed freely, unlike push
@@ -64,4 +65,5 @@ void main()
 
     fragUV = textureCoordinates[gl_VertexIndex];
     fragTextureIndex = instance.textureIndex;
+    fragSamplerIndex = instance.samplerIndex;
 }

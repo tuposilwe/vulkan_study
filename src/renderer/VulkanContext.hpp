@@ -24,11 +24,19 @@ public:
     vk::SurfaceKHR surface() const { return surface_; }
     vk::Queue graphicsQueue() const { return graphicsQueue_; }
     uint32_t graphicsQueueFamily() const { return graphicsQueueFamily_; }
+    // A copy-only queue in its own family, if the GPU has one. Check
+    // hasTransferQueue() first; without one, use the graphics queue.
+    bool hasTransferQueue() const { return static_cast<bool>(transferQueue_); }
+    vk::Queue transferQueue() const { return transferQueue_; }
+    uint32_t transferQueueFamily() const { return transferQueueFamily_; }
     VmaAllocator allocator() const { return allocator_; }
     const vkb::Device &vkbDevice() const { return vkbDevice_; }
+    // The most textures one update-after-bind descriptor set can hold on this GPU.
+    uint32_t maxBindlessTextures() const { return maxBindlessTextures_; }
 
     // Records commands with the given function, submits them and waits for
-    // the GPU to finish. Use it for one-time work such as uploads.
+    // that submission to finish. Use it for one-time work such as uploads.
+    // Frames already in flight keep running; only this work is waited for.
     void immediateSubmit(const std::function<void(vk::CommandBuffer)> &record) const;
 
 private:
@@ -42,6 +50,10 @@ private:
     vk::Device device_{};
     vk::Queue graphicsQueue_{};
     uint32_t graphicsQueueFamily_ = 0;
+    vk::Queue transferQueue_{};
+    uint32_t transferQueueFamily_ = 0;
     VmaAllocator allocator_{};
     vk::CommandPool uploadCommandPool_{};
+    vk::Fence uploadFence_{};
+    uint32_t maxBindlessTextures_ = 0;
 };
