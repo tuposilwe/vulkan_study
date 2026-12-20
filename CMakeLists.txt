@@ -86,6 +86,15 @@ target_link_libraries(VulkanEngine PRIVATE
     vk-bootstrap::vk-bootstrap
 )
 
+# Link the MinGW C++ runtime (libstdc++, libgcc, winpthread) into the
+# executable. Otherwise it loads those DLLs from whatever folder comes first
+# on PATH, and an older copy, such as the one Git for Windows ships, lacks
+# newer functions like std::jthread and the program fails to start.
+# vulkan-1.dll stays a normal DLL: it is the system's Vulkan loader.
+if(MINGW)
+    target_link_options(VulkanEngine PRIVATE -static)
+endif()
+
 # ---------------------------------------------------------------------------
 # Shaders: every file listed here is compiled to bin/shaders/<name>.spv.
 # The Vulkan 1.3 target lets shaders use descriptor indexing without

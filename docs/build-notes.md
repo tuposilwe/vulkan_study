@@ -8,6 +8,8 @@ cmake --build build-mingw
 .\build-mingw\bin\VulkanEngine.exe
 ```
 
+The MinGW C++ runtime is linked statically (`-static` in CMakeLists.txt), so the executable needs only system DLLs and `vulkan-1.dll`. Without this it loads `libstdc++-6.dll` from the first folder on PATH. In Git Bash that is Git's own older copy, which lacks functions this project uses, such as `std::jthread`. The program then exits at once with code 127 and prints nothing.
+
 ## Build and install GLFW from source
 
 A prebuilt copy already lives in third_party/glfw. These steps rebuild it.
