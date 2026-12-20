@@ -100,6 +100,7 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `game/Scene.hpp` | `Entity` and the list of entities | The game world as plain data |
 | `game/Game.*` | Updates the scene each frame and builds `FrameData` | Where game rules live |
 | `game/Physics.*` | Owns the Box2D world: creates box bodies, steps the simulation in fixed steps, reads bodies back into transforms | Gravity, collisions and stacking without writing a physics engine; kept in the game layer because the renderer never needs it |
+| `game/Silhouette.*` | Reads a picture and finds the convex outline of its visible pixels, at most 8 corners | Collision shapes that match what is drawn, so a character with a transparent background touches what it lands on |
 
 ## 3. Startup: from `main()` to the first frame
 
@@ -410,7 +411,10 @@ External libraries:
 | Put it in front of or behind others | Set the entity's `layer`. Higher layers draw on top; equal layers keep scene order |
 | Fit a picture to a fixed size | Set the entity's `fit`. `KeepAspect` (default) widens the quad to the image's proportions; `Crop` keeps the quad's size and shows the middle of the image; `Stretch` squeezes the whole image in |
 | Make it fall and collide | Create it with `addBox(name, transform, BodyType::Dynamic, color, texture)` in `Game`. It uses `TextureFit::Crop`, so the drawn box is the collision box. `BodyType::Static` makes ground and walls. The transform's scale is the collision box's size |
-| Push a physics object | Call Box2D on the entity's `body`, such as `b2Body_ApplyLinearImpulseToCenter(entity.body, {0, -5}, true)`. Do not set its `transform`; the body overwrites it after every step |
+| Make a moving platform | Create it as `BodyType::Kinematic` and give it a velocity once, as the left platform does with `b2Body_SetAngularVelocity`. To move back and forth, change the velocity when it reaches an end, as `Game::update` does for the right platform. It ignores gravity and hits but carries and pushes what touches it. Do not set its `transform`; read it back like a dynamic body |
+| Push a physics object | For a one-off kick, call Box2D on the entity's `body`, such as `b2Body_ApplyLinearImpulseToCenter(entity.body, {0, -5}, true)`. For a steady push, apply a force inside the `beforeStep` callback of `Physics::update`, as Mario does: Box2D clears forces after every step. Do not set its `transform`; the body overwrites it after every step |
+| Give a body another shape | Pass its corners to `Physics::addPolygon`: it runs `b2ComputeHull`, then `b2MakePolygon`. Any convex shape of up to 8 corners works |
+| Make a body match its picture | `Silhouette::convexOutline(path, 8)` finds the outline of the picture's visible pixels, in texture coordinates. Turn them into body corners with `(uv - 0.5f) * size` and pass them to `Physics::addPolygon`, as Mario does. Without it, the transparent parts of the picture collide too, and the character seems to float |
 | Change gravity | `GRAVITY` in `game/Physics.hpp`. Positive y is down |
 | Move it every frame | Change its `transform` in `Game::update()`, multiplying speeds by `deltaSeconds` |
 | Use a new key | Add it to `Key` in `core/Input.hpp` and to the switch in `core/Input.cpp` |
