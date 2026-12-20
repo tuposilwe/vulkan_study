@@ -42,9 +42,11 @@ public:
 private:
     // Two CPU frame slots limit how far the CPU can run ahead of the GPU.
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
-    // Size of the texture array. It must match the size of textures[] in
-    // shaders/triangle.frag.
+    // Size of the texture array. This is the only place the number is set:
+    // the descriptor layout uses it, and createPipeline passes it to the
+    // fragment shader as specialization constant 0, which sizes the array.
     static constexpr uint32_t MAX_TEXTURES = 256;
+    static constexpr uint32_t MAX_TEXTURES_CONSTANT_ID = 0;
     // Quads the instance buffers hold at first. They grow when needed.
     static constexpr uint32_t INITIAL_INSTANCE_CAPACITY = 1024;
 

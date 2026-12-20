@@ -272,6 +272,24 @@ Two descriptor indexing features make this possible. Both are core in Vulkan 1.2
 | `shaderSampledImageArrayNonUniformIndexing` | Neighbouring pixels in one draw can use different indices. Without it, the index must be the same across a whole draw |
 | `descriptorBindingPartiallyBound` | Slots that were never filled are allowed in the array, as long as no quad uses them |
 
+### One place sets the array size
+
+The array size is set only in C++, by `Renderer::MAX_TEXTURES`. The fragment shader declares it as a specialization constant:
+
+```glsl
+layout(constant_id = 0) const uint MAX_TEXTURES = 1;   // placeholder
+layout(set = 1, binding = 0) uniform sampler2D textures[MAX_TEXTURES];
+```
+
+When the pipeline is built, `Renderer::createPipeline` passes `MAX_TEXTURES` as constant 0, and the driver compiles the shader with that value. The descriptor set layout uses the same C++ constant, so the shader's array and the layout cannot disagree. Changing the limit means changing one line.
+
+```mermaid
+flowchart LR
+    C["Renderer::MAX_TEXTURES"] --> L["descriptor set layout<br/>descriptorCount"]
+    C --> S["PipelineConfig<br/>specialization constant 0"]
+    S --> F["triangle.frag<br/>textures[MAX_TEXTURES]"]
+```
+
 A texture is added to the array right after its upload. The upload waits for the whole GPU queue to go idle, so no in-flight frame is reading the array when it changes.
 
 ### Instance buffer size

@@ -30,9 +30,26 @@ Pipeline::Pipeline(vk::Device device, const PipelineConfig &config)
 
     vk::ShaderModule vert = loadShaderModule(device_, config.vertexShader);
     vk::ShaderModule frag = loadShaderModule(device_, config.fragmentShader);
+
+    // Specialization: each map entry says "constant_id N is 4 bytes at this
+    // offset in the data block". The driver bakes the values into the
+    // compiled shader, so they cost nothing at draw time.
+    std::vector<vk::SpecializationMapEntry> specEntries;
+    std::vector<uint32_t> specData;
+    for (const SpecializationConstant &constant : config.specializationConstants)
+    {
+        specEntries.push_back(vk::SpecializationMapEntry{
+            constant.id, static_cast<uint32_t>(specData.size() * sizeof(uint32_t)), sizeof(uint32_t)});
+        specData.push_back(constant.value);
+    }
+    vk::SpecializationInfo specInfo{
+        static_cast<uint32_t>(specEntries.size()), specEntries.data(),
+        specData.size() * sizeof(uint32_t), specData.data()};
+    const vk::SpecializationInfo *specialization = specEntries.empty() ? nullptr : &specInfo;
+
     std::array<vk::PipelineShaderStageCreateInfo, 2> stages{
-        vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eVertex, vert, "main"},
-        vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eFragment, frag, "main"}};
+        vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eVertex, vert, "main", specialization},
+        vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eFragment, frag, "main", specialization}};
 
     // The vertex shader generates quad corners from gl_VertexIndex, so no
     // vertex buffer or vertex-input binding is needed yet.

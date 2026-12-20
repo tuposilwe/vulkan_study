@@ -5,6 +5,15 @@
 #include <filesystem>
 #include <vector>
 
+// A value that fills in a "layout(constant_id = N) const uint" in a shader
+// when the pipeline is built. This lets C++ decide numbers the shader uses,
+// such as an array size, so the two can never disagree.
+struct SpecializationConstant
+{
+    uint32_t id = 0;
+    uint32_t value = 0;
+};
+
 // Everything needed to build one graphics pipeline.
 struct PipelineConfig
 {
@@ -19,6 +28,8 @@ struct PipelineConfig
     // Mix each new pixel with what is already on screen using its alpha, so
     // transparent parts of an image show what is behind them.
     bool alphaBlend = false;
+    // Given to both shader stages. A stage ignores ids it does not declare.
+    std::vector<SpecializationConstant> specializationConstants;
 };
 
 // A graphics pipeline and its layout, built for Dynamic Rendering.

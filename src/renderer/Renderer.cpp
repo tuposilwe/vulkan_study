@@ -223,6 +223,9 @@ void Renderer::createPipeline()
     // what is behind them and are drawn back to front in FrameData order.
     // Instances are drawn in instance order, so the order is kept.
     config.alphaBlend = true;
+    // Size the shader's texture array from the same constant the descriptor
+    // layout uses, so the two always match.
+    config.specializationConstants = {{MAX_TEXTURES_CONSTANT_ID, MAX_TEXTURES}};
     pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
 
