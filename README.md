@@ -1,6 +1,6 @@
 # Vulkan Engine Study
 
-A small C++20 game framework built on Vulkan 1.3. It opens a GLFW window and draws textured quads, using Dynamic Rendering, Synchronization 2, timeline semaphores, Vulkan-Hpp, vk-bootstrap and VMA.
+A small C++20 game framework built on Vulkan 1.3. It opens a GLFW window and draws textured quads and text, using Dynamic Rendering, Synchronization 2, timeline semaphores, Vulkan-Hpp, vk-bootstrap and VMA. Box2D simulates the physics.
 
 The code is split into three layers. Game code describes what to draw, the renderer draws it with Vulkan, and core code talks to the operating system. Only the renderer includes Vulkan headers.
 
@@ -29,7 +29,7 @@ flowchart LR
 - Vulkan SDK with loader, headers, GLM, VMA, glslc and validation layers
 - Internet access on the first configure, to download vk-bootstrap
 
-GLFW is included prebuilt in third_party/glfw.
+GLFW is included prebuilt in third_party/glfw. Box2D is included as source in third_party/box2d and built with the project.
 
 ## Configure, build and run
 
@@ -79,13 +79,14 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │   │   └── ThirdPartyImpl.cpp  compiles VMA, stb_image and stb_truetype once
     │   └── game/                 game logic, no Vulkan
     │       ├── Game.*            update(dt) and building the FrameData
+    │       ├── Physics.*         Box2D world, box bodies, fixed-step simulation
     │       ├── Scene.hpp         entities in the world
     │       ├── Transform.hpp     position, rotation, scale
     │       └── Camera.hpp        2D pan and zoom
     ├── shaders/                  GLSL sources, compiled to SPIR-V by CMake
     ├── assets/textures/          images loaded at runtime
     ├── assets/fonts/             fonts loaded at runtime (Fira Sans, OFL license)
-    ├── third_party/              GLFW, stb_image and stb_truetype
+    ├── third_party/              GLFW, Box2D, stb_image and stb_truetype
     └── docs/                     architecture, renderer guide, debugging, build notes
 
 The build puts the executable in bin/ inside the build folder. Compiled shaders go to bin/shaders and assets are copied to bin/assets, so the program runs from any working directory.

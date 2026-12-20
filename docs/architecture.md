@@ -99,6 +99,7 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `game/Camera.hpp` | 2D pan and zoom | Moves the whole view without moving every object |
 | `game/Scene.hpp` | `Entity` and the list of entities | The game world as plain data |
 | `game/Game.*` | Updates the scene each frame and builds `FrameData` | Where game rules live |
+| `game/Physics.*` | Owns the Box2D world: creates box bodies, steps the simulation in fixed steps, reads bodies back into transforms | Gravity, collisions and stacking without writing a physics engine; kept in the game layer because the renderer never needs it |
 
 ## 3. Startup: from `main()` to the first frame
 
@@ -166,6 +167,7 @@ flowchart TD
 - **Skip minimized windows.** A minimized window has a size of zero. Vulkan cannot create a zero-sized swapchain, so the loop sleeps until the window is restored.
 - **Resize before drawing.** The swapchain images must match the window size, or presentation fails.
 - **Delta time.** `dt` is the number of seconds since the last frame. Writing `rotation += speed * dt` gives the same speed at 30 or 300 frames per second. The timer caps `dt` at 0.1 seconds so dragging the window does not make objects jump.
+- **Fixed-step physics.** `Game::update` hands `dt` to `Physics::update`, which adds it to an accumulator and runs Box2D in whole steps of 1/60 second. Drawing runs at any rate, but the simulation always advances the same way, so stacks stay stable and results repeat. After stepping, every dynamic body's position and rotation are copied into its entity's transform, and the renderer draws that.
 - **Sorted by layer.** `buildFrame` sorts entities by `layer` so transparent sprites are drawn back to front.
 - **Update, then build, then draw.** The game changes its state first, then takes a snapshot of it, then the renderer draws that snapshot. The renderer never reads game state directly.
 
@@ -395,6 +397,7 @@ External libraries:
 | stb_truetype | `third_party/stb` | Rendering font letters into the atlas |
 | Fira Sans | `assets/fonts` (SIL Open Font License, `OFL.txt` next to it) | The default font |
 | vk-bootstrap | Downloaded by CMake | Shortens instance, device and swapchain setup |
+| Box2D 3.1.1 | `third_party/box2d` (source, built with the project; MIT license in its `LICENSE`) | 2D rigid-body physics: bodies, collisions, gravity |
 
 ## 11. How to add things
 
@@ -405,6 +408,9 @@ External libraries:
 | Draw pixel art crisp | Set the entity's `filter` to `TextureFilter::Nearest`. The default, `Linear`, smooths the image |
 | Free a level's textures | Call `renderer_.unloadTexture("textures/name.png")` from `Application`. It is safe while frames are in flight |
 | Put it in front of or behind others | Set the entity's `layer`. Higher layers draw on top; equal layers keep scene order |
+| Make it fall and collide | Create it with `addBox(name, transform, BodyType::Dynamic, color)` in `Game`. `BodyType::Static` makes ground and walls. The transform's scale is the collision box's size |
+| Push a physics object | Call Box2D on the entity's `body`, such as `b2Body_ApplyLinearImpulseToCenter(entity.body, {0, -5}, true)`. Do not set its `transform`; the body overwrites it after every step |
+| Change gravity | `GRAVITY` in `game/Physics.hpp`. Positive y is down |
 | Move it every frame | Change its `transform` in `Game::update()`, multiplying speeds by `deltaSeconds` |
 | Use a new key | Add it to `Key` in `core/Input.hpp` and to the switch in `core/Input.cpp` |
 | Add a field to entities, like velocity | Add it to `Entity` in `game/Scene.hpp` |
