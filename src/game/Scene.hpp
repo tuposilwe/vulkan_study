@@ -34,4 +34,12 @@ struct Scene
                 return &entity;
         return nullptr;
     }
+
+    const Entity *find(const std::string &name) const
+    {
+        for (const Entity &entity : entities)
+            if (entity.name == name)
+                return &entity;
+        return nullptr;
+    }
 };

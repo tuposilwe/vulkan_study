@@ -22,6 +22,52 @@ struct QuadDraw
     // time it is used, and keeps it until Renderer::unloadTexture.
     std::string texture;
     TextureFilter filter = TextureFilter::Linear;
+    // Multiplies the texture's colors. White leaves the image unchanged;
+    // a lower alpha makes the whole quad see-through.
+    glm::vec4 color{1.0f};
+};
+
+// How each line of a TextDraw sits around its position.
+enum class TextAlign
+{
+    Left,   // lines start at the position
+    Center, // lines are centered on the position
+    Right,  // lines end at the position
+};
+
+// Which coordinates a TextDraw's position and size use.
+enum class TextSpace
+{
+    // Window pixels: (0, 0) is the top-left corner, y grows downwards. The
+    // camera does not move it. For scores, menus and debug readouts.
+    Screen,
+    // World units, like entities: it moves and zooms with the camera. For
+    // labels that belong to something in the world.
+    World,
+};
+
+// A piece of text to draw.
+struct TextDraw
+{
+    // UTF-8. '\n' starts a new line. Letters the font lacks show as '?'.
+    std::string text;
+    // The top of the first line. Its x is where lines start, their middle
+    // or their end, depending on align.
+    glm::vec2 position{0.0f};
+    // Height of a line's letters, from the top of the tallest to the bottom
+    // of the lowest, in pixels (Screen) or world units (World).
+    float size = 32.0f;
+    glm::vec4 color{1.0f};
+    TextAlign align = TextAlign::Left;
+    TextSpace space = TextSpace::Screen;
+    // Font file under the assets folder. Each font is loaded once, the first
+    // time it is used, and kept for the rest of the run.
+    std::string font = "fonts/FiraSans-Regular.ttf";
+    // A band of outlineColor around every letter, outlineWidth wide in the
+    // same units as size. 0 draws no outline. The widest possible outline
+    // is about 15% of size; wider values are clamped.
+    float outlineWidth = 0.0f;
+    glm::vec4 outlineColor{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
 // What the game asks the renderer to draw this frame. It is plain data with
@@ -34,4 +80,7 @@ struct FrameData
     // Drawn in this order with alpha blending, so later quads appear on top.
     // Put background objects first and foreground objects last.
     std::vector<QuadDraw> quads;
+    // Drawn after every quad, so text is always on top. Among themselves,
+    // later texts appear on top of earlier ones.
+    std::vector<TextDraw> texts;
 };

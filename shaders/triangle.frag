@@ -7,6 +7,12 @@
 layout(location = 0) in vec2 fragUV;
 layout(location = 1) flat in uint fragTextureIndex;
 layout(location = 2) flat in uint fragSamplerIndex;
+layout(location = 3) in vec4 fragColor;
+// The vertex shader also writes the text outline, which sprites do not use.
+// Declaring the inputs anyway keeps the two stages' interfaces identical;
+// otherwise validation warns that those outputs go nowhere.
+layout(location = 4) flat in vec4 fragOutlineColor;
+layout(location = 5) flat in float fragOutlineWidth;
 
 // Both array sizes are specialization constants. Their real values come
 // from the Renderer when the pipeline is built, so C++ is the only place
@@ -26,8 +32,8 @@ layout(location = 0) out vec4 outColor;
 
 void main()
 {
-    // Pair this quad's image with its sampler, then sample at the UV.
+    // Pair this quad's image with its sampler, sample at the UV, then tint.
     outColor = texture(sampler2D(textures[nonuniformEXT(fragTextureIndex)],
                                  samplers[nonuniformEXT(fragSamplerIndex)]),
-                       fragUV);
+                       fragUV) * fragColor;
 }

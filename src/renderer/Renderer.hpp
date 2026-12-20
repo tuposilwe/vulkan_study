@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer/Buffer.hpp"
+#include "renderer/Font.hpp"
 #include "renderer/FrameData.hpp"
 #include "renderer/Pipeline.hpp"
 #include "renderer/Swapchain.hpp"
@@ -22,7 +23,8 @@ class Window;
 //
 // All quads are drawn with one instanced draw call. Each quad's matrix and
 // texture index go into a storage buffer, and every texture sits in one
-// array that the fragment shader indexes.
+// array that the fragment shader indexes. Text is drawn the same way: every
+// letter is a quad that shows its part of the font's atlas texture.
 class Renderer
 {
 public:
@@ -58,6 +60,8 @@ private:
     // Specialization constant ids, matching constant_id in triangle.frag.
     static constexpr uint32_t MAX_TEXTURES_CONSTANT_ID = 0;
     static constexpr uint32_t SAMPLER_COUNT_CONSTANT_ID = 1;
+    // Only in text.frag: the distance field's "on the outline" value.
+    static constexpr uint32_t SDF_ON_EDGE_CONSTANT_ID = 2;
     // One shared sampler per TextureFilter value, in the same order.
     static constexpr uint32_t SAMPLER_COUNT = 2;
     // Quads the instance buffers hold at first. They grow when needed.
@@ -104,21 +108,38 @@ private:
         uint64_t timelineValue = 0;
     };
 
-    // One quad's entry in the instance buffer. Must match struct Instance in
-    // shaders/triangle.vert, which uses the std430 layout: the struct size is
-    // rounded up to a multiple of 16 bytes, so two padding values follow.
+    // One quad's entry in the instance buffer, for sprites and letters
+    // alike. Must match struct Instance in shaders/triangle.vert, which uses
+    // the std430 layout: the struct size is rounded up to a multiple of 16
+    // bytes, so one padding value follows.
     struct InstanceData
     {
         glm::mat4 model;
+        // Part of the texture to show: offset in x and y, size in z and w.
+        // The whole image is (0, 0, 1, 1); a letter is its atlas rectangle.
+        glm::vec4 uvRect{0.0f, 0.0f, 1.0f, 1.0f};
+        glm::vec4 color{1.0f};
+        // Text only. outlineWidth is in distance units, from
+        // Font::outlineDistance; 0 means no outline.
+        glm::vec4 outlineColor{0.0f};
         uint32_t textureIndex = 0;
         uint32_t samplerIndex = 0;
-        uint32_t padding[2]{};
+        float outlineWidth = 0.0f;
+        uint32_t padding = 0;
     };
-    static_assert(sizeof(InstanceData) == 80, "InstanceData must match the shader's std430 layout");
+    static_assert(sizeof(InstanceData) == 128, "InstanceData must match the shader's std430 layout");
+
+    // A loaded font and the name of its atlas in textures_.
+    struct FontSlot
+    {
+        std::unique_ptr<Font> font; // null if the file could not be loaded
+        std::string textureName;
+    };
 
     void createSamplers();
     void createDescriptors();
-    void createPipeline();
+    // Builds both pipelines: sprites and text.
+    void createPipelines();
     void createPerImageResources();
     void destroyPerImageResources();
     void createSyncObjects();
@@ -127,7 +148,14 @@ private:
     TextureSlot &textureSlot(const std::string &name);
     // Turns decoded pixels into a GPU texture in a free array slot, or marks
     // the slot Failed.
-    void finishLoad(const std::string &name, TextureSlot &slot, const DecodedImage &image);
+    void finishLoad(const std::string &name, TextureSlot &slot, const DecodedImage &image,
+                    TextureFormat format = TextureFormat::ColorSrgb);
+    // Returns a font, loading it and its atlas texture on first use. Fonts
+    // are small, so this loads on the spot instead of on the loader thread.
+    // Returns null, once with a message, if the font cannot be loaded.
+    const FontSlot &fontSlot(const std::string &name);
+    // Lays out one text and appends an instance per letter to instances_.
+    void appendText(const TextDraw &text, const glm::mat4 &viewProjection);
     // Takes finished decodes from the loader thread and finishes each one.
     void processFinishedLoads();
     // With a transfer queue: records and submits this frame's texture copies
@@ -143,8 +171,10 @@ private:
     void recordTextureUploads(vk::CommandBuffer cmd);
     // Makes sure this frame slot's instance buffer holds at least count quads.
     void ensureInstanceCapacity(uint32_t slot, uint32_t count);
+    // Instances [0, spriteCount) are sprites, the textCount after them are
+    // letters.
     void recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                             uint32_t instanceCount);
+                             uint32_t spriteCount, uint32_t textCount);
 
     // Members are destroyed in reverse order, so the context is declared
     // first and outlives every resource created from it.
@@ -211,7 +241,15 @@ private:
     // always at array index 0. A file that fails to load is stored without
     // a texture and points at index 0, so it draws white.
     std::unordered_map<std::string, TextureSlot> textures_;
-    // This frame's instances, kept between frames to avoid reallocating.
+    // Fonts by asset name. Each font's atlas is an entry of textures_.
+    std::unordered_map<std::string, FontSlot> fonts_;
+    // This frame's instances and laid-out letters, kept between frames to
+    // avoid reallocating.
     std::vector<InstanceData> instances_;
-    std::unique_ptr<Pipeline> pipeline_;
+    std::vector<GlyphQuad> glyphs_;
+    // Two pipelines, drawn one after the other: sprites with triangle.frag,
+    // then text with text.frag. Their layouts are identical, so the
+    // descriptor sets bound for sprites stay bound for text.
+    std::unique_ptr<Pipeline> spritePipeline_;
+    std::unique_ptr<Pipeline> textPipeline_;
 };

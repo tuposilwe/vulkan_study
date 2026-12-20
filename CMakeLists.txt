@@ -56,6 +56,7 @@ set(CORE_SOURCES
 set(RENDERER_SOURCES
     ${SOURCE_DIR}/renderer/Buffer.cpp
     ${SOURCE_DIR}/renderer/DebugUtils.cpp
+    ${SOURCE_DIR}/renderer/Font.cpp
     ${SOURCE_DIR}/renderer/Pipeline.cpp
     ${SOURCE_DIR}/renderer/Renderer.cpp
     ${SOURCE_DIR}/renderer/Swapchain.cpp
@@ -113,6 +114,7 @@ set(SHADER_OUTPUT_DIR "${RUNTIME_DIR}/shaders")
 set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/triangle.vert"
     "${SHADER_SRC_DIR}/triangle.frag"
+    "${SHADER_SRC_DIR}/text.frag"
 )
 
 set(SHADER_BINARIES)

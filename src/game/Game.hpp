@@ -4,6 +4,8 @@
 #include "game/Scene.hpp"
 #include "renderer/FrameData.hpp"
 
+#include <string>
+
 class Input;
 
 // Game rules and state. This is where gameplay code goes: add entities in
@@ -16,13 +18,20 @@ public:
     Game();
 
     void update(float deltaSeconds, const Input &input);
-    // aspectRatio is the window's width divided by its height. The camera
-    // needs it so the picture is not stretched to the window's shape.
-    FrameData buildFrame(float aspectRatio) const;
+    // windowSize is the window's drawable size in pixels. The camera needs
+    // its shape so the picture is not stretched, and screen-space text needs
+    // it to place things relative to the right or bottom edge.
+    FrameData buildFrame(glm::vec2 windowSize) const;
     bool wantsToQuit() const { return wantsToQuit_; }
 
 private:
     Scene scene_;
     Camera camera_;
     bool wantsToQuit_ = false;
+
+    // Frames per second, counted over half a second so the number on screen
+    // is readable instead of changing every frame.
+    float fpsSeconds_ = 0.0f;
+    int fpsFrames_ = 0;
+    std::string fpsText_ = "FPS: -";
 };

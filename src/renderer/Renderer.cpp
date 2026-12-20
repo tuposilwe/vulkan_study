@@ -90,7 +90,7 @@ Renderer::Renderer(const Window &window)
     nameTexture(device, *white.texture, "white fallback");
     textures_.emplace("", std::move(white));
 
-    createPipeline();
+    createPipelines();
     createSyncObjects();
     createPerImageResources();
 
@@ -336,7 +336,8 @@ Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
     return textures_.emplace(name, std::move(slot)).first->second;
 }
 
-void Renderer::finishLoad(const std::string &name, TextureSlot &slot, const DecodedImage &image)
+void Renderer::finishLoad(const std::string &name, TextureSlot &slot, const DecodedImage &image,
+                          TextureFormat format)
 {
     // Failed entries keep array index 0, the white texture, which is square,
     // so their aspect ratio stays 1. They are remembered, so a missing file
@@ -359,7 +360,7 @@ void Renderer::finishLoad(const std::string &name, TextureSlot &slot, const Deco
     {
         // Copies the pixels into a staging buffer and creates the image. No
         // GPU work runs yet, so this is quick.
-        slot.texture = std::make_unique<Texture>(context_, image.pixels.data(), image.width, image.height);
+        slot.texture = std::make_unique<Texture>(context_, image.pixels.data(), image.width, image.height, format);
     }
     catch (const std::exception &e)
     {
@@ -397,6 +398,99 @@ void Renderer::processFinishedLoads()
             found->second.requestId != image.requestId)
             continue;
         finishLoad(image.name, found->second, image);
+    }
+}
+
+const Renderer::FontSlot &Renderer::fontSlot(const std::string &name)
+{
+    auto found = fonts_.find(name);
+    if (found != fonts_.end())
+        return found->second;
+
+    FontSlot &slot = fonts_[name];
+    try
+    {
+        // Reads the file and renders every letter into the atlas image.
+        slot.font = std::make_unique<Font>(FileSystem::assetPath(name));
+    }
+    catch (const std::exception &e)
+    {
+        // Remembered as failed, so a missing font is not retried every frame.
+        std::cerr << e.what() << ", text in \"" << name << "\" is not drawn\n";
+        return slot;
+    }
+
+    // The atlas becomes a texture like any image file, but with one linear
+    // channel: it holds distances, not colors. The "font:" prefix keeps its
+    // name apart from real image files in textures_.
+    slot.textureName = "font:" + name;
+    DecodedImage atlas{};
+    atlas.name = slot.textureName;
+    atlas.requestId = ++nextRequestId_;
+    atlas.pixels = slot.font->atlasPixels();
+    atlas.width = slot.font->atlasWidth();
+    atlas.height = slot.font->atlasHeight();
+    TextureSlot &texture = textures_[slot.textureName];
+    texture.state = TextureSlot::State::Loading;
+    texture.requestId = atlas.requestId;
+    finishLoad(slot.textureName, texture, atlas, TextureFormat::LinearR8);
+    return slot;
+}
+
+void Renderer::appendText(const TextDraw &text, const glm::mat4 &viewProjection)
+{
+    const FontSlot &font = fontSlot(text.font);
+    if (!font.font)
+        return;
+    const TextureSlot &atlas = textures_.at(font.textureName);
+    if (atlas.state != TextureSlot::State::Ready)
+        return;
+
+    glyphs_.clear();
+    font.font->layout(text.text, text.align, glyphs_);
+
+    // The layout is in atlas pixels with y pointing down. One matrix,
+    // textToClip, takes it to the screen:
+    //
+    //   World:  scale to the requested size, move to the position, then the
+    //           camera maps the world to the screen, like any entity.
+    //   Screen: the same, but into window pixels. pixelsToClip maps window
+    //           pixels to Vulkan's -1..1 screen space. Every instance is
+    //           multiplied by the camera in the shader, so the camera is
+    //           undone first with its inverse.
+    float scale = text.size / Font::BAKE_PIXEL_HEIGHT;
+    // The outline is given in the text's units; the shader wants it in
+    // distance units, measured at the baked size.
+    float outlineWidth = text.outlineWidth > 0.0f ? Font::outlineDistance(text.outlineWidth / scale) : 0.0f;
+    glm::mat4 textToSpace = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(text.position, 0.0f)),
+                                       glm::vec3(scale, scale, 1.0f));
+    glm::mat4 textToClip = textToSpace;
+    if (text.space == TextSpace::Screen)
+    {
+        vk::Extent2D extent = swapchain_.extent();
+        glm::mat4 pixelsToClip = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(-1.0f, -1.0f, 0.0f)),
+                                            glm::vec3(2.0f / static_cast<float>(extent.width),
+                                                      2.0f / static_cast<float>(extent.height), 1.0f));
+        textToClip = glm::inverse(viewProjection) * pixelsToClip * textToSpace;
+    }
+
+    for (const GlyphQuad &glyph : glyphs_)
+    {
+        // The shader's quad is a unit square around the origin. Stretch it to
+        // the letter's rectangle and move it to the rectangle's center.
+        glm::vec2 size = glyph.max - glyph.min;
+        glm::vec2 center = (glyph.min + glyph.max) * 0.5f;
+        InstanceData instance{};
+        instance.model = glm::scale(glm::translate(textToClip, glm::vec3(center, 0.0f)), glm::vec3(size, 1.0f));
+        instance.uvRect = glm::vec4(glyph.uvMin, glyph.uvMax - glyph.uvMin);
+        instance.color = text.color;
+        instance.outlineColor = text.outlineColor;
+        instance.outlineWidth = outlineWidth;
+        instance.textureIndex = atlas.arrayIndex;
+        // Distance fields need linear filtering: blending neighbouring
+        // distances is what makes the edges smooth at any size.
+        instance.samplerIndex = static_cast<uint32_t>(TextureFilter::Linear);
+        instances_.push_back(instance);
     }
 }
 
@@ -479,7 +573,7 @@ void Renderer::recordTextureUploads(vk::CommandBuffer cmd)
     }
 }
 
-void Renderer::createPipeline()
+void Renderer::createPipelines()
 {
     PipelineConfig config{};
     config.vertexShader = FileSystem::shaderPath("triangle.vert.spv");
@@ -496,7 +590,15 @@ void Renderer::createPipeline()
     config.specializationConstants = {{MAX_TEXTURES_CONSTANT_ID, maxTextures_},
                                       {SAMPLER_COUNT_CONSTANT_ID, SAMPLER_COUNT}};
     config.debugName = "Sprite pipeline";
-    pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
+    spritePipeline_ = std::make_unique<Pipeline>(context_.device(), config);
+
+    // Text: the same settings with a different fragment shader. Same
+    // descriptor set layouts and no push constants means the two pipeline
+    // layouts are "compatible", so sets bound once serve both pipelines.
+    config.fragmentShader = FileSystem::shaderPath("text.frag.spv");
+    config.specializationConstants.push_back({SDF_ON_EDGE_CONSTANT_ID, static_cast<uint32_t>(Font::SDF_ON_EDGE)});
+    config.debugName = "Text pipeline";
+    textPipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
 
 void Renderer::createSyncObjects()
@@ -554,8 +656,8 @@ void Renderer::onResize()
     createPerImageResources();
     // Viewport and scissor are dynamic, so the pipeline only needs to be
     // rebuilt if the swapchain switched to a different color format.
-    if (swapchain_.colorFormat() != pipeline_->colorFormat())
-        createPipeline();
+    if (swapchain_.colorFormat() != spritePipeline_->colorFormat())
+        createPipelines();
     swapchainOutOfDate_ = false;
 }
 
@@ -574,7 +676,8 @@ void Renderer::drawFrame(const FrameData &frame)
     // Step 1: turn every quad into an instance: its final model matrix and
     // its index in the texture array. A texture used for the first time is
     // sent to the loader thread, and its quads appear once it is decoded.
-    // A decoded texture's upload is recorded in step 6.
+    // A decoded texture's upload is recorded in step 6. Text follows the
+    // quads: one instance per letter, so it draws on top.
     processFinishedLoads();
     instances_.clear();
     instances_.reserve(frame.quads.size());
@@ -592,9 +695,16 @@ void Renderer::drawFrame(const FrameData &frame)
         instance.model = glm::scale(quad.model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
         instance.textureIndex = texture.arrayIndex;
         instance.samplerIndex = static_cast<uint32_t>(quad.filter);
+        instance.color = quad.color;
         instances_.push_back(instance);
     }
+    // Sprites fill the start of the instance buffer, letters the rest. Each
+    // pipeline draws its own range.
+    uint32_t spriteCount = static_cast<uint32_t>(instances_.size());
+    for (const TextDraw &text : frame.texts)
+        appendText(text, frame.viewProjection);
     uint32_t instanceCount = static_cast<uint32_t>(instances_.size());
+    uint32_t textCount = instanceCount - spriteCount;
 
     vk::Device device = context_.device();
 
@@ -650,7 +760,7 @@ void Renderer::drawFrame(const FrameData &frame)
 
     vk::CommandBuffer cmd = commandBuffers_[imageIndex];
     cmd.reset();
-    recordCommandBuffer(cmd, imageIndex, frame, instanceCount);
+    recordCommandBuffer(cmd, imageIndex, frame, spriteCount, textCount);
 
     // Step 7: submit. The GPU waits for imageAvailable before writing color,
     // then signals renderFinished for presentation and the next timeline
@@ -701,7 +811,7 @@ void Renderer::drawFrame(const FrameData &frame)
 }
 
 void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                                   uint32_t instanceCount)
+                                   uint32_t spriteCount, uint32_t textCount)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -764,24 +874,43 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
     vk::Extent2D extent = swapchain_.extent();
     cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color});
 
-    if (instanceCount > 0)
+    if (spriteCount + textCount > 0)
     {
-        DebugUtils::Label spritesLabel(cmd, "Sprites: " + std::to_string(instanceCount) +
-                                                (instanceCount == 1 ? " instance" : " instances"),
-                                       {0.3f, 0.9f, 0.4f, 1.0f});
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline_->handle());
+        // State shared by both draws. Descriptor sets, viewport, scissor and
+        // the index buffer are not part of a pipeline, so they stay set when
+        // the pipeline changes. The sets stay valid too because the two
+        // pipeline layouts are compatible (see createPipelines).
         // Set 0: this slot's camera and instances. Set 1: every texture.
         std::array<vk::DescriptorSet, 2> sets{frameDescriptorSets_[currentFrame_], textureDescriptorSet_};
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_->layout(), 0, sets, {});
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, spritePipeline_->layout(), 0, sets, {});
         cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1});
         cmd.setScissor(0, vk::Rect2D{{0, 0}, extent});
         cmd.bindIndexBuffer(quadIndexBuffer_.handle(), 0, vk::IndexType::eUint32);
+    }
 
-        // One draw call for every quad: 6 indices per quad, instanceCount
+    if (spriteCount > 0)
+    {
+        DebugUtils::Label spritesLabel(cmd, "Sprites: " + std::to_string(spriteCount) +
+                                                (spriteCount == 1 ? " instance" : " instances"),
+                                       {0.3f, 0.9f, 0.4f, 1.0f});
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, spritePipeline_->handle());
+        // One draw call for every quad: 6 indices per quad, spriteCount
         // quads. The vertex shader reads instances[gl_InstanceIndex], and
         // instances are processed in order, so later quads still blend on
         // top of earlier ones.
-        cmd.drawIndexed(6, instanceCount, 0, 0, 0);
+        cmd.drawIndexed(6, spriteCount, 0, 0, 0);
+    }
+
+    if (textCount > 0)
+    {
+        DebugUtils::Label textLabel(cmd, "Text: " + std::to_string(textCount) +
+                                             (textCount == 1 ? " letter" : " letters"),
+                                    {0.9f, 0.8f, 0.3f, 1.0f});
+        // Switching pipelines swaps the shaders. The letters follow the
+        // sprites in the instance buffer, so firstInstance starts the draw
+        // at spriteCount: gl_InstanceIndex counts from there.
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, textPipeline_->handle());
+        cmd.drawIndexed(6, textCount, 0, 0, spriteCount);
     }
     cmd.endRendering();
 

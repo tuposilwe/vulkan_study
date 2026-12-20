@@ -2,6 +2,18 @@
 
 #include "core/Timer.hpp"
 
+namespace
+{
+// The window's drawable size in pixels. Zero while minimized.
+glm::vec2 windowSize(const Window &window)
+{
+    uint32_t width = 0;
+    uint32_t height = 0;
+    window.framebufferSize(width, height);
+    return {static_cast<float>(width), static_cast<float>(height)};
+}
+} // namespace
+
 // Members are constructed in the order they are declared in the header:
 // window, input, renderer, game. The renderer needs the window to create its
 // Vulkan surface, so the window must come first.
@@ -12,7 +24,7 @@ Application::Application()
 {
     // Load every texture the starting scene uses now, so the first frames
     // do not pause to read image files.
-    for (const QuadDraw &quad : game_.buildFrame(window_.aspectRatio()).quads)
+    for (const QuadDraw &quad : game_.buildFrame(windowSize(window_)).quads)
         renderer_.preloadTexture(quad.texture);
 }
 
@@ -42,7 +54,7 @@ void Application::run()
         // The game changes its state, then describes what to draw as plain
         // data. The renderer turns that description into GPU work.
         game_.update(deltaSeconds, input_);
-        renderer_.drawFrame(game_.buildFrame(window_.aspectRatio()));
+        renderer_.drawFrame(game_.buildFrame(windowSize(window_)));
     }
 
     // The GPU may still be drawing the last frames. Wait for it before the
