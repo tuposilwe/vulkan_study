@@ -27,6 +27,8 @@ int toGlfwKey(Key key)
         return GLFW_KEY_ESCAPE;
     case Key::R:
         return GLFW_KEY_R;
+    case Key::F11:
+        return GLFW_KEY_F11;
     }
     return GLFW_KEY_UNKNOWN;
 }

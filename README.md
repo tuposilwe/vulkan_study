@@ -51,7 +51,7 @@ Expected startup output resembles:
     Texture array: 16384 slots
     MSAA: 4x
 
-The demo is a small game, Gem Rush: push Mario from gem to gem before the clock runs out. The clock starts at 20 seconds, each gem adds 4 (up to 30), and falling out of the world costs 5. Boxes drop faster the more gems you have, often right above Mario, and fade away after 8 seconds; the green pad bounces you up to high gems. Controls: the arrow keys push Mario (Up thrusts against gravity), R starts a new round, and Escape quits.
+The demo is a small game, Gem Rush: push Mario from gem to gem before the clock runs out. The clock starts at 20 seconds, each gem adds 4 (up to 30), and falling out of the world costs 5. Boxes drop faster the more gems you have, often right above Mario, and fade away after 8 seconds; the green pad bounces you up to high gems. Controls: the arrow keys push Mario (Up thrusts against gravity), R starts a new round, F11 toggles full screen, and Escape quits.
 
 ## Project layout
 

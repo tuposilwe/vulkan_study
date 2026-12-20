@@ -13,6 +13,7 @@ enum class Key
     Space,
     Escape,
     R,
+    F11,
 };
 
 // Reads the current keyboard state from the window.

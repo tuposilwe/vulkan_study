@@ -37,6 +37,14 @@ void Application::run()
     {
         window_.pollEvents();
 
+        // F11 switches between window and full screen. This belongs to the
+        // application, not the game: it is about the window, and works the
+        // same whatever game runs in it.
+        bool fullscreenKeyDown = input_.isDown(Key::F11);
+        if (fullscreenKeyDown && !fullscreenKeyWasDown_)
+            window_.toggleFullscreen();
+        fullscreenKeyWasDown_ = fullscreenKeyDown;
+
         // A minimized window has no pixels to draw into.
         if (window_.isMinimized())
         {

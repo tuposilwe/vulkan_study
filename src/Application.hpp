@@ -23,4 +23,6 @@ private:
     Input input_;
     Renderer renderer_;
     Game game_;
+    // F11 toggles full screen once per press, not once per frame while held.
+    bool fullscreenKeyWasDown_ = false;
 };

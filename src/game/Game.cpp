@@ -484,7 +484,7 @@ FrameData Game::buildFrame(glm::vec2 windowSize) const
     title.outlineWidth = 3.0f;
     title.outlineColor = {0.05f, 0.1f, 0.35f, 1.0f};
     frame.texts.push_back(title);
-    frame.texts.push_back(TextDraw{"Each gem adds 4 s. The green pad launches you up. Arrows move, R restarts, Esc quits.",
+    frame.texts.push_back(TextDraw{"Each gem adds 4 s. The green pad launches you up. Arrows move, R restarts, F11 full screen, Esc quits.",
                                    {24.0f, 76.0f}, 24.0f, {0.75f, 0.8f, 0.9f, 1.0f}});
 
     // Right-aligned: the lines end 24 pixels from the window's right edge.

@@ -7,6 +7,33 @@
 
 #include <stdexcept>
 
+namespace
+{
+// The monitor that holds the middle of the window, or the primary monitor
+// if none does (the window is off screen). GLFW has no direct way to ask.
+GLFWmonitor *monitorOf(GLFWwindow *window)
+{
+    int x = 0, y = 0, width = 0, height = 0;
+    glfwGetWindowPos(window, &x, &y);
+    glfwGetWindowSize(window, &width, &height);
+    int middleX = x + width / 2;
+    int middleY = y + height / 2;
+
+    int count = 0;
+    GLFWmonitor **monitors = glfwGetMonitors(&count);
+    for (int i = 0; i < count; ++i)
+    {
+        int monitorX = 0, monitorY = 0;
+        glfwGetMonitorPos(monitors[i], &monitorX, &monitorY);
+        const GLFWvidmode *mode = glfwGetVideoMode(monitors[i]);
+        if (middleX >= monitorX && middleX < monitorX + mode->width && middleY >= monitorY &&
+            middleY < monitorY + mode->height)
+            return monitors[i];
+    }
+    return glfwGetPrimaryMonitor();
+}
+} // namespace
+
 Window::Window(int width, int height, const std::string &title)
 {
     // GLFW supplies the native window only; Vulkan owns all rendering.
@@ -84,6 +111,29 @@ float Window::aspectRatio() const
     if (width == 0 || height == 0)
         return 1.0f;
     return static_cast<float>(width) / static_cast<float>(height);
+}
+
+void Window::toggleFullscreen()
+{
+    if (isFullscreen())
+    {
+        // No monitor means windowed: back to the saved place and size.
+        glfwSetWindowMonitor(window_, nullptr, windowedX_, windowedY_, windowedWidth_, windowedHeight_, 0);
+        return;
+    }
+
+    glfwGetWindowPos(window_, &windowedX_, &windowedY_);
+    glfwGetWindowSize(window_, &windowedWidth_, &windowedHeight_);
+    GLFWmonitor *monitor = monitorOf(window_);
+    // Asking for the mode the monitor already uses makes GLFW cover the
+    // screen without changing the resolution.
+    const GLFWvidmode *mode = glfwGetVideoMode(monitor);
+    glfwSetWindowMonitor(window_, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+}
+
+bool Window::isFullscreen() const
+{
+    return glfwGetWindowMonitor(window_) != nullptr;
 }
 
 bool Window::consumeResized()
