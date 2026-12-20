@@ -4,12 +4,18 @@
 
 #include <box2d/box2d.h>
 
+#include <functional>
+#include <vector>
+
 // How an entity takes part in the physics simulation.
 enum class BodyType
 {
     None,    // not simulated: moved only by game code
     Static,  // never moves, but others collide with it: ground, walls
     Dynamic, // falls, collides, is pushed around: crates, debris
+    // Moves at the velocity the game gives it, ignoring gravity and hits,
+    // but carries and pushes dynamic bodies: moving platforms, doors
+    Kinematic,
 };
 
 // Owns the Box2D world: every body, the gravity, and the simulation clock.
@@ -38,12 +44,25 @@ public:
     // matching scale.x if their collision box should match the picture.
     b2BodyId addBox(const Transform &transform, BodyType type, float friction = 0.6f,
                     float restitution = 0.1f);
+    // Creates a body with any convex shape. corners are in the body's own
+    // space, in meters: the transform moves and turns them, but its scale is
+    // not applied. 3 to 8 corners (Box2D's limit); extra corners and the
+    // order do not matter, Box2D keeps the convex outline. Falls back to
+    // addBox if the corners do not make a usable shape.
+    b2BodyId addPolygon(const Transform &transform, const std::vector<glm::vec2> &corners, BodyType type,
+                        float friction = 0.6f, float restitution = 0.1f);
     // Destroys the body and its shapes.
     void removeBody(b2BodyId body);
 
     // Advances the simulation to the current time in fixed steps of
     // STEP_SECONDS. Call once per frame with the frame's delta time.
-    void update(float deltaSeconds);
+    //
+    // beforeStep runs before every step. Apply forces there, not once per
+    // frame: Box2D clears forces after each step, and a frame can take zero,
+    // one or several steps. A force applied per frame would be too strong at
+    // high frame rates (several frames add up before one step) and missing
+    // from the extra steps at low ones.
+    void update(float deltaSeconds, const std::function<void()> &beforeStep = {});
 
     // Copies a body's position and rotation into a transform. Scale is not
     // touched: bodies do not change size.
@@ -63,6 +82,11 @@ private:
     static constexpr int MAX_STEPS_PER_FRAME = 5;
     // Earth gravity, in meters per second squared, pointing down (+y).
     static constexpr float GRAVITY = 9.81f;
+
+    // Creates the body itself, without shapes.
+    b2BodyId createBody(const Transform &transform, BodyType type);
+    // Attaches a polygon shape with this project's default density.
+    static void attachPolygon(b2BodyId body, const b2Polygon &polygon, float friction, float restitution);
 
     b2WorldId world_{};
     // Time not yet simulated, less than one step.
