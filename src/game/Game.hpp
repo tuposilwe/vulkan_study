@@ -27,16 +27,33 @@ public:
     bool wantsToQuit() const { return wantsToQuit_; }
 
 private:
-    // Adds a box to the scene, with a physics body. With a texture, the box
-    // shows the middle of the image (TextureFit::Crop), so what is drawn
-    // matches the collision box exactly.
-    void addBox(const std::string &name, const Transform &transform, BodyType type, glm::vec4 color,
-                const std::string &texture = "");
-    // Drops a box of random size and angle from above the screen.
+    // Where a round stands. Mario only listens to the keys while Playing.
+    enum class RoundState
+    {
+        Playing,
+        Over,
+    };
+
+    // Clears the world and builds it again: ground, trampoline, platforms
+    // and Mario at his start. Then resets the score and the clock and
+    // places the first gem.
+    void startRound();
+    // Moves the gem to a random spot, not too close to Mario.
+    void placeGem();
+    // Adds a box to the scene, with a physics body, and returns it. With a
+    // texture, the box shows the middle of the image (TextureFit::Crop), so
+    // what is drawn matches the collision box exactly. The reference is
+    // only good until the next entity is added.
+    Entity &addBox(const std::string &name, const Transform &transform, BodyType type, glm::vec4 color,
+                   const std::string &texture = "", float restitution = 0.1f);
+    // Drops a box of random size and angle from above the screen, often
+    // right above Mario.
     void dropBox();
-    // Copies every dynamic body's position into its entity, and removes
-    // entities that fell out of the world.
-    void syncPhysics();
+    // Copies every moving body's position into its entity, counts down
+    // lifetimes, and removes entities that expired or fell out of the world.
+    void syncPhysics(float deltaSeconds);
+    // Puts Mario back at his start, at rest.
+    void resetMario();
 
     // Declared before the scene, so it is destroyed after it: entities only
     // hold body ids, but nothing should outlive the world it points into.
@@ -44,8 +61,10 @@ private:
     Scene scene_;
     Camera camera_;
     bool wantsToQuit_ = false;
-    // Space drops one box per press, not one per frame while held.
-    bool spaceWasDown_ = false;
+    // R restarts once per press, not once per frame while held.
+    bool restartWasDown_ = false;
+    // Time since the last box drop.
+    float dropSeconds_ = 0.0f;
     int boxCount_ = 0;
     // The player, Mario: a dynamic body pushed by the arrow keys. Its
     // transform follows the body after every physics update.
@@ -53,11 +72,30 @@ private:
     b2BodyId marioBody_ = b2_nullBodyId;
     // The platform that slides left and right; update() reverses it.
     b2BodyId rightPlatformBody_ = b2_nullBodyId;
-    // Puts Mario back at his start, at rest.
-    void resetMario();
-    // Random sizes, angles and positions for dropped boxes. A fixed seed
+    // The launch pad in the middle, and how long it stays lit after a
+    // launch.
+    b2BodyId trampolineBody_ = b2_nullBodyId;
+    float trampolineFlashSeconds_ = 0.0f;
+    // Random sizes, angles and positions for boxes and gems. A fixed seed
     // gives the same sequence every run, which helps when debugging.
     std::mt19937 random_{12345};
+
+    // The round: collect as many gems as possible before the clock runs
+    // out. Each gem adds time; falling out of the world takes some away.
+    RoundState state_ = RoundState::Playing;
+    int score_ = 0;
+    // The best score since the game started, and whether the last round
+    // beat it.
+    int bestScore_ = 0;
+    bool newBest_ = false;
+    float secondsLeft_ = 0.0f;
+    // Where the one gem on screen is, in world meters.
+    glm::vec2 gem_{0.0f};
+    // Count down while the "+4 s" and "-5 s" notes are shown.
+    float bonusFlashSeconds_ = 0.0f;
+    float penaltyFlashSeconds_ = 0.0f;
+    // Seconds since the game started, for the gem's spin and pulse.
+    float animationSeconds_ = 0.0f;
 
     // Frames per second, counted over half a second so the number on screen
     // is readable instead of changing every frame.
