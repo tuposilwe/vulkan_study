@@ -17,7 +17,7 @@
         {
             "label": "Run VulkanEngine",
             "type": "shell",
-            "command": "${workspaceFolder}/build-mingw/VulkanEngine.exe",
+            "command": "${workspaceFolder}/build-mingw/bin/VulkanEngine.exe",
             "dependsOn": "CMake: build",
             "problemMatcher": []
         }

@@ -38,11 +38,39 @@ FetchContent_MakeAvailable(vk_bootstrap)
 # ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
+# Dependencies flow one way: game -> renderer -> Vulkan, and everything may
+# use core. Game code never includes Vulkan headers.
+set(CORE_SOURCES
+    ${SOURCE_DIR}/core/FileSystem.cpp
+    ${SOURCE_DIR}/core/Input.cpp
+    ${SOURCE_DIR}/core/Window.cpp
+)
+set(RENDERER_SOURCES
+    ${SOURCE_DIR}/renderer/Buffer.cpp
+    ${SOURCE_DIR}/renderer/Pipeline.cpp
+    ${SOURCE_DIR}/renderer/Renderer.cpp
+    ${SOURCE_DIR}/renderer/Swapchain.cpp
+    ${SOURCE_DIR}/renderer/Texture.cpp
+    ${SOURCE_DIR}/renderer/ThirdPartyImpl.cpp
+    ${SOURCE_DIR}/renderer/VulkanContext.cpp
+)
+set(GAME_SOURCES
+    ${SOURCE_DIR}/game/Game.cpp
+)
+
 add_executable(VulkanEngine
     ${SOURCE_DIR}/main.cpp
-    ${SOURCE_DIR}/renderer/VulkanApp.hpp
-    ${SOURCE_DIR}/renderer/VulkanApp.cpp
-    ${SOURCE_DIR}/renderer/ThirdPartyImpl.cpp
+    ${SOURCE_DIR}/Application.cpp
+    ${CORE_SOURCES}
+    ${RENDERER_SOURCES}
+    ${GAME_SOURCES}
+)
+
+# Put the executable in bin/ for every configuration. Shaders and assets are
+# placed next to it, so the program finds them at runtime wherever it runs.
+set(RUNTIME_DIR "${CMAKE_BINARY_DIR}/bin")
+set_target_properties(VulkanEngine PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${RUNTIME_DIR}>"
 )
 
 target_include_directories(VulkanEngine PRIVATE
@@ -58,9 +86,9 @@ target_link_libraries(VulkanEngine PRIVATE
 )
 
 # ---------------------------------------------------------------------------
-# Shaders: every file listed here is compiled to <name>.spv in the build tree.
+# Shaders: every file listed here is compiled to bin/shaders/<name>.spv.
 # ---------------------------------------------------------------------------
-set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(SHADER_OUTPUT_DIR "${RUNTIME_DIR}/shaders")
 set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/triangle.vert"
     "${SHADER_SRC_DIR}/triangle.frag"
@@ -83,7 +111,11 @@ endforeach()
 add_custom_target(VulkanShaders DEPENDS ${SHADER_BINARIES})
 add_dependencies(VulkanEngine VulkanShaders)
 
-target_compile_definitions(VulkanEngine PRIVATE
-    SHADER_DIR="${SHADER_OUTPUT_DIR}"
-    TEXTURE_PATH="${ASSET_DIR}/textures/krita.jfif"
+# ---------------------------------------------------------------------------
+# Assets: copied to bin/assets on every build.
+# ---------------------------------------------------------------------------
+add_custom_target(VulkanAssets
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${ASSET_DIR}" "${RUNTIME_DIR}/assets"
+    COMMENT "Copying assets"
 )
+add_dependencies(VulkanEngine VulkanAssets)

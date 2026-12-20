@@ -3,7 +3,9 @@
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragUV;
 
-layout(set = 0, binding = 1) uniform sampler2D textureSampler;
+// Set 1 holds the texture of the object being drawn. Set 0 holds data
+// shared by the whole frame, such as the camera.
+layout(set = 1, binding = 0) uniform sampler2D textureSampler;
 
 layout(location = 0) out vec4 outColor;
 
