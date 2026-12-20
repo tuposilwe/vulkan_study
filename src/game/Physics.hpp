@@ -67,6 +67,10 @@ public:
     // Copies a body's position and rotation into a transform. Scale is not
     // touched: bodies do not change size.
     static void readTransform(b2BodyId body, Transform &transform);
+    // True while the two bodies touch: Box2D keeps a contact between them
+    // with at least one contact point. Box2D also keeps contacts for shapes
+    // that are merely close, with no points, so those do not count.
+    static bool touching(b2BodyId a, b2BodyId b);
 
 private:
     // A fixed step keeps the simulation the same at any frame rate: 60 steps

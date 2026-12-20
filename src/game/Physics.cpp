@@ -3,6 +3,7 @@
 #include "game/Physics.hpp"
 
 #include <algorithm>
+#include <vector>
 
 Physics::Physics()
 {
@@ -92,6 +93,27 @@ void Physics::update(float deltaSeconds, const std::function<void()> &beforeStep
     // If the cap was hit, drop the time that could not be simulated rather
     // than carrying a growing debt into the next frames.
     accumulator_ = std::min(accumulator_, STEP_SECONDS);
+}
+
+bool Physics::touching(b2BodyId a, b2BodyId b)
+{
+    // Box2D lists each body's contacts; look for one whose other body is b.
+    int capacity = b2Body_GetContactCapacity(a);
+    if (capacity == 0)
+        return false;
+    std::vector<b2ContactData> contacts(static_cast<size_t>(capacity));
+    int count = b2Body_GetContactData(a, contacts.data(), capacity);
+    for (int i = 0; i < count; ++i)
+    {
+        const b2ContactData &contact = contacts[static_cast<size_t>(i)];
+        if (contact.manifold.pointCount == 0)
+            continue;
+        b2BodyId bodyA = b2Shape_GetBody(contact.shapeIdA);
+        b2BodyId bodyB = b2Shape_GetBody(contact.shapeIdB);
+        if (B2_ID_EQUALS(bodyA, b) || B2_ID_EQUALS(bodyB, b))
+            return true;
+    }
+    return false;
 }
 
 void Physics::readTransform(b2BodyId body, Transform &transform)
