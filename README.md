@@ -51,7 +51,7 @@ Expected startup output resembles:
     Texture array: 16384 slots
     MSAA: 4x
 
-Controls: Space drops a box onto the pile, and Escape quits.
+Controls: the arrow keys push Mario around (Up thrusts against gravity), Space drops a box onto the pile, and Escape quits.
 
 ## Project layout
 

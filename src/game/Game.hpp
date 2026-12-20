@@ -47,6 +47,14 @@ private:
     // Space drops one box per press, not one per frame while held.
     bool spaceWasDown_ = false;
     int boxCount_ = 0;
+    // The player, Mario: a dynamic body pushed by the arrow keys. Its
+    // transform follows the body after every physics update.
+    Transform mario_;
+    b2BodyId marioBody_ = b2_nullBodyId;
+    // The platform that slides left and right; update() reverses it.
+    b2BodyId rightPlatformBody_ = b2_nullBodyId;
+    // Puts Mario back at his start, at rest.
+    void resetMario();
     // Random sizes, angles and positions for dropped boxes. A fixed seed
     // gives the same sequence every run, which helps when debugging.
     std::mt19937 random_{12345};
