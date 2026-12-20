@@ -3,6 +3,7 @@
 #include "renderer/VulkanCommon.hpp"
 
 #include <filesystem>
+#include <string>
 #include <vector>
 
 // A value that fills in a "layout(constant_id = N) const uint" in a shader
@@ -30,6 +31,8 @@ struct PipelineConfig
     bool alphaBlend = false;
     // Given to both shader stages. A stage ignores ids it does not declare.
     std::vector<SpecializationConstant> specializationConstants;
+    // Shown in RenderDoc and validation messages.
+    std::string debugName = "Pipeline";
 };
 
 // A graphics pipeline and its layout, built for Dynamic Rendering.

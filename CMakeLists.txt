@@ -47,6 +47,7 @@ set(CORE_SOURCES
 )
 set(RENDERER_SOURCES
     ${SOURCE_DIR}/renderer/Buffer.cpp
+    ${SOURCE_DIR}/renderer/DebugUtils.cpp
     ${SOURCE_DIR}/renderer/Pipeline.cpp
     ${SOURCE_DIR}/renderer/Renderer.cpp
     ${SOURCE_DIR}/renderer/Swapchain.cpp

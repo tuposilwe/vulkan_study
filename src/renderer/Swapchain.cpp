@@ -2,6 +2,7 @@
 // them. docs/renderer-guide.md section 3 explains each piece.
 #include "renderer/Swapchain.hpp"
 
+#include "renderer/DebugUtils.hpp"
 #include "renderer/VulkanContext.hpp"
 
 #include <stdexcept>
@@ -47,6 +48,10 @@ void Swapchain::create(VkSwapchainKHR oldSwapchain)
     for (VkImage image : vkbSwapchain_.get_images().value())
         images_.emplace_back(image);
 
+    DebugUtils::setName(context_.device(), swapchain_, "Swapchain");
+    for (size_t i = 0; i < images_.size(); ++i)
+        DebugUtils::setName(context_.device(), images_[i], "Swapchain image " + std::to_string(i));
+
     createImageViews();
 }
 
@@ -59,6 +64,8 @@ void Swapchain::createImageViews()
         imageViews_.push_back(context_.device().createImageView(vk::ImageViewCreateInfo{
             {}, image, vk::ImageViewType::e2D, colorFormat_, vk::ComponentMapping{},
             vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}));
+        DebugUtils::setName(context_.device(), imageViews_.back(),
+                            "Swapchain image view " + std::to_string(imageViews_.size() - 1));
     }
 }
 

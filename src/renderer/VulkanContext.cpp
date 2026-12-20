@@ -3,6 +3,7 @@
 #include "renderer/VulkanContext.hpp"
 
 #include "core/Window.hpp"
+#include "renderer/DebugUtils.hpp"
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -91,6 +92,14 @@ VulkanContext::VulkanContext(const Window &window)
     uploadCommandPool_ = device_.createCommandPool(vk::CommandPoolCreateInfo{
         vk::CommandPoolCreateFlagBits::eTransient, graphicsQueueFamily_});
 
+    // Names show up in RenderDoc and in validation messages. The extension
+    // is enabled together with the debug messenger above; without it these
+    // calls do nothing.
+    DebugUtils::init(instance_, device_);
+    DebugUtils::setName(device_, device_, "Main device");
+    DebugUtils::setName(device_, graphicsQueue_, "Graphics and present queue");
+    DebugUtils::setName(device_, uploadCommandPool_, "Upload command pool");
+
     std::cout << "GPU: " << physicalDeviceResult.value().properties.deviceName << "\n"
               << "Dynamic rendering, Synchronization 2, timeline semaphores and descriptor indexing enabled\n";
 }
@@ -118,8 +127,12 @@ void VulkanContext::immediateSubmit(const std::function<void(vk::CommandBuffer)>
 {
     vk::CommandBuffer cmd = device_.allocateCommandBuffers(
         vk::CommandBufferAllocateInfo{uploadCommandPool_, vk::CommandBufferLevel::ePrimary, 1})[0];
+    DebugUtils::setName(device_, cmd, "Upload commands");
     cmd.begin(vk::CommandBufferBeginInfo{vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    record(cmd);
+    {
+        DebugUtils::Label label(cmd, "Upload", {0.2f, 0.6f, 1.0f, 1.0f});
+        record(cmd);
+    }
     cmd.end();
 
     vk::SubmitInfo submit{};

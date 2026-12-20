@@ -19,6 +19,7 @@ public:
     Texture(const Texture &) = delete;
     Texture &operator=(const Texture &) = delete;
 
+    vk::Image image() const { return image_; }
     vk::ImageView imageView() const { return imageView_; }
     vk::Sampler sampler() const { return sampler_; }
     uint32_t width() const { return width_; }

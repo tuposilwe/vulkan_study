@@ -18,6 +18,7 @@ flowchart LR
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | How every file fits together: startup, main loop, data flow, shutdown, the build, and how to add things |
 | [docs/renderer-guide.md](docs/renderer-guide.md) | How the Vulkan side works: device setup, swapchain, frame synchronization, barriers, descriptors, memory |
+| [docs/debugging.md](docs/debugging.md) | Capturing and inspecting a frame in RenderDoc, and naming new Vulkan objects |
 | [docs/build-notes.md](docs/build-notes.md) | Build commands and how to rebuild GLFW |
 
 ## Build requirements
@@ -66,6 +67,7 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │   │   ├── Pipeline.*        shader loading and graphics pipeline creation
     │   │   ├── Renderer.*        per-frame acquire, record, submit, present
     │   │   ├── FrameData.hpp     what to draw this frame, as plain data
+    │   │   ├── DebugUtils.*      object names and command labels for RenderDoc
     │   │   └── ThirdPartyImpl.cpp  compiles VMA and stb_image once
     │   └── game/                 game logic, no Vulkan
     │       ├── Game.*            update(dt) and building the FrameData
@@ -75,6 +77,6 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     ├── shaders/                  GLSL sources, compiled to SPIR-V by CMake
     ├── assets/textures/          images loaded at runtime
     ├── third_party/              GLFW and stb_image
-    └── docs/                     architecture, renderer guide, build notes
+    └── docs/                     architecture, renderer guide, debugging, build notes
 
 The build puts the executable in bin/ inside the build folder. Compiled shaders go to bin/shaders and assets are copied to bin/assets, so the program runs from any working directory.

@@ -30,3 +30,7 @@ compile_commands.json
 
 # Vendored libraries are committed so a fresh clone builds.
 !third_party/**/*.a
+
+# RenderDoc captures (docs/debugging.md)
+captures/
+*.rdc

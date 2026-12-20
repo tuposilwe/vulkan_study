@@ -4,6 +4,7 @@
 #include "renderer/Pipeline.hpp"
 
 #include "core/FileSystem.hpp"
+#include "renderer/DebugUtils.hpp"
 
 #include <array>
 
@@ -96,6 +97,8 @@ Pipeline::Pipeline(vk::Device device, const PipelineConfig &config)
         layout_, {}, 0};
     info.pNext = &rendering;
     pipeline_ = device_.createGraphicsPipeline({}, info).value;
+    DebugUtils::setName(device_, pipeline_, config.debugName);
+    DebugUtils::setName(device_, layout_, config.debugName + " layout");
 
     // The pipeline keeps its own compiled copy of the shaders, so the
     // modules are no longer needed.

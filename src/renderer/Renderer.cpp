@@ -3,6 +3,7 @@
 #include "renderer/Renderer.hpp"
 
 #include "core/FileSystem.hpp"
+#include "renderer/DebugUtils.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -34,6 +35,14 @@ void imageBarrier(vk::CommandBuffer cmd, vk::Image image, vk::ImageAspectFlags a
     barrier.subresourceRange = vk::ImageSubresourceRange{aspect, 0, 1, 0, 1};
     cmd.pipelineBarrier2(vk::DependencyInfo{{}, {}, {}, barrier});
 }
+
+// Names a texture's image, view and sampler so RenderDoc lists them by file.
+void nameTexture(vk::Device device, const Texture &texture, const std::string &name)
+{
+    DebugUtils::setName(device, texture.image(), "Texture " + name);
+    DebugUtils::setName(device, texture.imageView(), "Texture view " + name);
+    DebugUtils::setName(device, texture.sampler(), "Sampler " + name);
+}
 } // namespace
 
 Renderer::Renderer(const Window &window)
@@ -42,6 +51,7 @@ Renderer::Renderer(const Window &window)
     vk::Device device = context_.device();
     commandPool_ = device.createCommandPool(vk::CommandPoolCreateInfo{
         vk::CommandPoolCreateFlagBits::eResetCommandBuffer, context_.graphicsQueueFamily()});
+    DebugUtils::setName(device, commandPool_, "Frame command pool");
 
     // The quad has four corners. The index buffer reuses them to form two
     // triangles without duplicating any vertex positions. Every instance
@@ -49,6 +59,7 @@ Renderer::Renderer(const Window &window)
     constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
     quadIndexBuffer_ = Buffer::createDeviceLocal(context_, indices.data(), sizeof(indices),
                                                  vk::BufferUsageFlagBits::eIndexBuffer);
+    DebugUtils::setName(device, quadIndexBuffer_.handle(), "Quad index buffer");
 
     createDescriptors();
 
@@ -58,6 +69,7 @@ Renderer::Renderer(const Window &window)
     TextureSlot white{std::make_unique<Texture>(context_, &whitePixel, 1, 1)};
     white.arrayIndex = nextTextureIndex_++;
     writeTextureDescriptor(white.arrayIndex, *white.texture);
+    nameTexture(device, *white.texture, "white fallback");
     textures_.emplace("", std::move(white));
 
     createPipeline();
@@ -107,6 +119,8 @@ void Renderer::createDescriptors()
     vk::DescriptorSetLayoutCreateInfo textureLayoutInfo{{}, textureBinding};
     textureLayoutInfo.pNext = &textureFlagsInfo;
     textureSetLayout_ = device.createDescriptorSetLayout(textureLayoutInfo);
+    DebugUtils::setName(device, frameSetLayout_, "Set 0 layout: camera and instances");
+    DebugUtils::setName(device, textureSetLayout_, "Set 1 layout: texture array");
 
     std::array<vk::DescriptorPoolSize, 3> poolSizes{
         vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, MAX_FRAMES_IN_FLIGHT},
@@ -117,6 +131,8 @@ void Renderer::createDescriptors()
 
     textureDescriptorSet_ = device.allocateDescriptorSets(
         vk::DescriptorSetAllocateInfo{descriptorPool_, textureSetLayout_})[0];
+    DebugUtils::setName(device, descriptorPool_, "Descriptor pool");
+    DebugUtils::setName(device, textureDescriptorSet_, "Set 1: texture array");
 
     // Each frame slot has its own camera and instance buffers, so the CPU
     // can fill one slot's buffers while the GPU still reads the other's.
@@ -129,6 +145,8 @@ void Renderer::createDescriptors()
         frameDescriptorSets_[i] = sets[i];
         cameraBuffers_[i] = Buffer(context_.allocator(), sizeof(CameraUniform),
                                    vk::BufferUsageFlagBits::eUniformBuffer, true);
+        DebugUtils::setName(device, sets[i], "Set 0: frame slot " + std::to_string(i));
+        DebugUtils::setName(device, cameraBuffers_[i].handle(), "Camera buffer, slot " + std::to_string(i));
         vk::DescriptorBufferInfo cameraInfo{cameraBuffers_[i].handle(), 0, sizeof(CameraUniform)};
         vk::WriteDescriptorSet write{sets[i], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &cameraInfo};
         device.updateDescriptorSets(write, {});
@@ -152,6 +170,8 @@ void Renderer::ensureInstanceCapacity(uint32_t slot, uint32_t count)
     vk::DeviceSize size = sizeof(InstanceData) * capacity;
     instanceBuffers_[slot] = Buffer(context_.allocator(), size, vk::BufferUsageFlagBits::eStorageBuffer, true);
     instanceCapacity_[slot] = capacity;
+    DebugUtils::setName(context_.device(), instanceBuffers_[slot].handle(),
+                        "Instance buffer, slot " + std::to_string(slot) + ", " + std::to_string(capacity) + " quads");
 
     // Point this slot's descriptor set at the new buffer.
     vk::DescriptorBufferInfo instanceInfo{instanceBuffers_[slot].handle(), 0, size};
@@ -191,6 +211,7 @@ const Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
             slot.texture = std::make_unique<Texture>(context_, FileSystem::assetPath(name));
             slot.arrayIndex = nextTextureIndex_++;
             writeTextureDescriptor(slot.arrayIndex, *slot.texture);
+            nameTexture(context_.device(), *slot.texture, name);
             slot.aspectRatio = static_cast<float>(slot.texture->width()) /
                                static_cast<float>(slot.texture->height());
         }
@@ -226,6 +247,7 @@ void Renderer::createPipeline()
     // Size the shader's texture array from the same constant the descriptor
     // layout uses, so the two always match.
     config.specializationConstants = {{MAX_TEXTURES_CONSTANT_ID, MAX_TEXTURES}};
+    config.debugName = "Sprite pipeline";
     pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
 
@@ -236,8 +258,12 @@ void Renderer::createSyncObjects()
     vk::Device device = context_.device();
     vk::SemaphoreTypeCreateInfo timelineInfo{vk::SemaphoreType::eTimeline, 0};
     timelineSemaphore_ = device.createSemaphore(vk::SemaphoreCreateInfo{{}, &timelineInfo});
-    for (vk::Semaphore &semaphore : imageAvailable_)
-        semaphore = device.createSemaphore(vk::SemaphoreCreateInfo{});
+    DebugUtils::setName(device, timelineSemaphore_, "Frame timeline");
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
+    {
+        imageAvailable_[i] = device.createSemaphore(vk::SemaphoreCreateInfo{});
+        DebugUtils::setName(device, imageAvailable_[i], "Image available, slot " + std::to_string(i));
+    }
 }
 
 void Renderer::createPerImageResources()
@@ -251,8 +277,12 @@ void Renderer::createPerImageResources()
     commandBuffers_ = device.allocateCommandBuffers(
         vk::CommandBufferAllocateInfo{commandPool_, vk::CommandBufferLevel::ePrimary, count});
     renderFinished_.resize(count);
-    for (vk::Semaphore &semaphore : renderFinished_)
-        semaphore = device.createSemaphore(vk::SemaphoreCreateInfo{});
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        renderFinished_[i] = device.createSemaphore(vk::SemaphoreCreateInfo{});
+        DebugUtils::setName(device, renderFinished_[i], "Render finished, image " + std::to_string(i));
+        DebugUtils::setName(device, commandBuffers_[i], "Frame commands, image " + std::to_string(i));
+    }
     imageTimelineValues_.assign(count, 0);
 }
 
@@ -397,6 +427,13 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
+    // Labels group commands in RenderDoc's event list. The outer label
+    // covers the whole frame; inner ones mark its parts. It is closed with
+    // endLabel just before cmd.end(), because a label cannot stay open past
+    // the end of a command buffer.
+    DebugUtils::beginLabel(cmd, "Frame, swapchain image " + std::to_string(imageIndex),
+                           {0.9f, 0.9f, 0.9f, 1.0f});
+
     // Prepare the swapchain image for color writes. The source stage is
     // color attachment output because that is the stage the submit waits on
     // for imageAvailable. Using the same stage chains the two, so the layout
@@ -422,6 +459,9 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
 
     if (instanceCount > 0)
     {
+        DebugUtils::Label spritesLabel(cmd, "Sprites: " + std::to_string(instanceCount) +
+                                                (instanceCount == 1 ? " instance" : " instances"),
+                                       {0.3f, 0.9f, 0.4f, 1.0f});
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline_->handle());
         // Set 0: this slot's camera and instances. Set 1: every texture.
         std::array<vk::DescriptorSet, 2> sets{frameDescriptorSets_[currentFrame_], textureDescriptorSet_};
@@ -443,5 +483,6 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
                  vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
                  vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite,
                  vk::PipelineStageFlagBits2::eBottomOfPipe, {});
+    DebugUtils::endLabel(cmd);
     cmd.end();
 }
