@@ -1,6 +1,6 @@
 # Vulkan Renderer Helper Guide
 
-This document is a visual map of the renderer in src/main.cpp. Read it alongside README.md.
+This document is a visual map of the renderer in src/renderer/VulkanApp.cpp. Read it alongside the README.md at the project root.
 
 ## 1. Whole application flow
 

@@ -140,10 +140,26 @@ Expected startup output resembles:
     Dynamic rendering and Synchronization 2 enabled
     Swapchain: 1280x720
 
-## Project files
+## Project layout
 
-- src/main.cpp — Vulkan-Hpp initialization, pipeline, dynamic rendering, synchronization, drawing, presentation, and cleanup.
-- shaders/triangle.vert — shader-generated positions and vertex colors.
-- shaders/triangle.frag — interpolated color output.
-- CMakeLists.txt — dependencies, shader compilation, and executable target.
-- README.md — this explanation of when, how, and why each renderer stage exists.
+    vulkan-study/
+    ├── CMakeLists.txt            build configuration, dependencies, shader compilation
+    ├── src/
+    │   ├── main.cpp              entry point: creates VulkanApp and reports errors
+    │   └── renderer/
+    │       ├── VulkanApp.hpp     renderer class: Vulkan handles and method declarations
+    │       ├── VulkanApp.cpp     initialization, pipeline, drawing, presentation, cleanup
+    │       └── ThirdPartyImpl.cpp  compiles the VMA and stb_image implementations once
+    ├── shaders/
+    │   ├── triangle.vert         vertex positions, UVs and rotation uniform
+    │   └── triangle.frag         samples the texture
+    ├── assets/
+    │   └── textures/krita.jfif   texture loaded at startup
+    ├── third_party/
+    │   ├── glfw/                 prebuilt GLFW headers, library and CMake config
+    │   └── stb/stb_image.h       single-header image loader
+    └── docs/
+        ├── renderer-guide.md     diagrams of the renderer flow
+        └── build-notes.md        build commands and GLFW install steps
+
+Build output goes to build/ or build-mingw/, which git ignores. vk-bootstrap is downloaded by CMake at configure time.
