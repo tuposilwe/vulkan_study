@@ -30,6 +30,9 @@ struct Entity
     // Dynamic bodies move the entity: Game copies their position and
     // rotation into transform after every physics update.
     b2BodyId body = b2_nullBodyId;
+    // Seconds until the entity is removed from the world. Negative means it
+    // stays until something else removes it.
+    float lifetime = -1.0f;
 };
 
 // All entities in the current level.
