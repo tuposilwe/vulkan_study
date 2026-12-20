@@ -100,9 +100,18 @@ VulkanContext::VulkanContext(const Window &window)
     descriptorIndexing.descriptorBindingPartiallyBound = VK_TRUE;
     descriptorIndexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
     descriptorIndexing.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+    // Shaders compiled for Vulkan 1.3 turn GLSL's "discard" into "demote to
+    // helper invocation": the pixel writes nothing, but keeps running so its
+    // neighbours' derivatives (fwidth, mipmap selection) stay correct.
+    // text.frag uses discard. Every Vulkan 1.3 GPU supports this feature,
+    // but like the others it must be switched on.
+    VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures demoteToHelper{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES};
+    demoteToHelper.shaderDemoteToHelperInvocation = VK_TRUE;
     dynamicRendering.pNext = &synchronization2;
     synchronization2.pNext = &timelineFeatures;
     timelineFeatures.pNext = &descriptorIndexing;
+    descriptorIndexing.pNext = &demoteToHelper;
 
     // Check support first, so an older GPU gets a clear message instead of
     // a generic device creation failure.
