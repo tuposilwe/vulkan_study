@@ -5,7 +5,7 @@
 ```powershell
 cmake -S . -B build-mingw -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 cmake --build build-mingw
-.\build-mingw\VulkanEngine.exe
+.\build-mingw\bin\VulkanEngine.exe
 ```
 
 ## Build and install GLFW from source

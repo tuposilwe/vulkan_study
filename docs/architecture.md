@@ -1,0 +1,376 @@
+# Architecture: how the whole project fits together
+
+This guide explains every file in `src/`, how they talk to each other, and why the code is split the way it is. It starts with the big picture and then follows the program from `main()` to a frame on screen and back to shutdown.
+
+For the Vulkan details inside the renderer, such as semaphores, barriers and descriptor sets, read [renderer-guide.md](renderer-guide.md) after this one.
+
+## 1. The three layers
+
+The code is split into three layers plus a small piece of glue.
+
+```mermaid
+flowchart TB
+    subgraph App["Application (glue)"]
+        main["main.cpp"]
+        application["Application"]
+    end
+    subgraph Game["game/ : what the game is"]
+        game["Game"]
+        scene["Scene and Entity"]
+        transform["Transform"]
+        camera["Camera"]
+    end
+    subgraph Renderer["renderer/ : how it is drawn"]
+        renderer["Renderer"]
+        framedata["FrameData"]
+        context["VulkanContext"]
+        swapchain["Swapchain"]
+        pipeline["Pipeline"]
+        texture["Texture"]
+        buffer["Buffer"]
+    end
+    subgraph Core["core/ : talking to the operating system"]
+        window["Window"]
+        input["Input"]
+        timer["Timer"]
+        fs["FileSystem"]
+    end
+
+    main --> application
+    application --> game
+    application --> renderer
+    application --> window
+    application --> input
+    game --> framedata
+    game --> input
+    renderer --> framedata
+    renderer --> window
+    renderer --> fs
+```
+
+| Layer | Folder | Job | Knows about Vulkan? |
+|---|---|---|---|
+| Core | `src/core/` | Window, keyboard, time, file paths | No |
+| Renderer | `src/renderer/` | Everything that touches the GPU | Yes, the only layer that does |
+| Game | `src/game/` | Game rules, objects, camera | No |
+| Glue | `src/Application.*`, `src/main.cpp` | Creates the layers and runs the loop | Only includes the renderer header |
+
+### Why split it like this?
+
+- **Game code stays simple.** A gameplay programmer writes "move the player left" without thinking about command buffers or memory types.
+- **Vulkan code stays in one place.** If something goes wrong on the GPU, you only search `renderer/`.
+- **Each part can change alone.** You could swap GLFW for SDL by editing `core/`, or replace the 2D quads with 3D meshes by editing `renderer/`, without rewriting the game.
+
+### The one rule: dependencies point one way
+
+```mermaid
+flowchart LR
+    G["game/"] -->|"fills"| F["FrameData"]
+    F -->|"read by"| R["renderer/"]
+    R -->|"calls"| V["Vulkan"]
+    G -.->|"uses"| C["core/"]
+    R -.->|"uses"| C
+```
+
+The game never includes a Vulkan header, and the renderer never includes a game header. They meet at exactly one place: `FrameData`, a plain struct with no Vulkan types in it. That struct is the contract between "what to draw" and "how to draw it".
+
+## 2. File map
+
+| File | What it does | Why it exists |
+|---|---|---|
+| `main.cpp` | Creates `Application`, runs it, prints any error | Keeps the entry point tiny, so error handling is in one place |
+| `Application.*` | Owns window, input, renderer and game, and runs the main loop | Something has to connect the layers; this is the only class that knows all of them |
+| `core/Window.*` | Opens the GLFW window and reports resizes | Hides GLFW from everything except core and the surface creation |
+| `core/Input.*` | Answers "is this key down?" with game-friendly key names | Game code uses `Key::Left`, not `GLFW_KEY_LEFT` |
+| `core/Timer.hpp` | Measures seconds between frames | Movement multiplied by delta time runs at the same speed on fast and slow PCs |
+| `core/FileSystem.*` | Finds shaders and assets next to the executable, reads binary files | The game must run from any folder, not only from the source tree |
+| `renderer/VulkanCommon.hpp` | Includes Vulkan and VMA in the right order | One place to get the include order right |
+| `renderer/VulkanContext.*` | Instance, surface, GPU, device, queue, memory allocator | These live for the whole program and almost everything needs them |
+| `renderer/Swapchain.*` | Swapchain images, their views, the depth image | These all depend on window size and are rebuilt together on resize |
+| `renderer/Buffer.*` | One GPU buffer plus its memory, freed automatically | Creating a buffer by hand takes 20 lines; this makes it one |
+| `renderer/Texture.*` | Loads an image file into a GPU image the shader can sample | Same reason: hides staging, layout changes and sampler setup |
+| `renderer/Pipeline.*` | Loads shaders and builds the graphics pipeline | Pipeline creation is long and mostly fixed settings |
+| `renderer/FrameData.hpp` | Plain list of what to draw this frame | The contract between game and renderer |
+| `renderer/Renderer.*` | Runs one frame: wait, acquire, record, submit, present | The heart of the renderer; uses all the classes above |
+| `renderer/ThirdPartyImpl.cpp` | Compiles VMA and stb_image once | Single-header libraries need their code built in exactly one file |
+| `game/Transform.hpp` | Position, rotation, scale, and their matrix | Every object needs one |
+| `game/Camera.hpp` | 2D pan and zoom | Moves the whole view without moving every object |
+| `game/Scene.hpp` | `Entity` and the list of entities | The game world as plain data |
+| `game/Game.*` | Updates the scene each frame and builds `FrameData` | Where game rules live |
+
+## 3. Startup: from `main()` to the first frame
+
+C++ constructs class members in the order they are declared. `Application` declares its members as window, input, renderer, game, so that is the order they are created in.
+
+```mermaid
+sequenceDiagram
+    participant main
+    participant App as Application
+    participant Win as Window
+    participant Ren as Renderer
+    participant Ctx as VulkanContext
+    participant Sc as Swapchain
+    participant Game
+
+    main->>App: construct
+    App->>Win: create 1280x720 GLFW window
+    App->>Ren: construct with the window
+    Ren->>Ctx: instance, surface, GPU, device, allocator
+    Ren->>Sc: swapchain, image views, depth image
+    Ren->>Ren: command pool, quad index buffer
+    Ren->>Ren: descriptor layouts, pool, camera buffers
+    Ren->>Ren: 1x1 white fallback texture
+    Ren->>Ren: pipeline from compiled shaders
+    Ren->>Ren: semaphores, per-image command buffers
+    App->>Game: construct, adds the starting entities
+    App->>Game: buildFrame
+    App->>Ren: preloadTexture for each texture used
+    main->>App: run
+```
+
+### Why this order?
+
+Each step needs the one before it:
+
+- The **surface** needs the window, because it is Vulkan's view of that window.
+- The **device** needs the surface, because the chosen GPU must be able to present to it.
+- The **swapchain** needs the device and surface.
+- The **pipeline** needs the swapchain's color format and the depth format, because it is compiled for those exact formats.
+- The **game** is created after the renderer only so textures can be preloaded right away.
+
+## 4. The main loop
+
+`Application::run()` repeats the same four steps until the window closes or the game asks to quit.
+
+```mermaid
+flowchart TD
+    start(["run()"]) --> check{"Window closed or<br/>game wants to quit?"}
+    check -- yes --> idle["renderer.waitIdle()"] --> stop(["return to main"])
+    check -- no --> poll["window.pollEvents()<br/>handle OS messages, keys, resize"]
+    poll --> min{"Window minimized?"}
+    min -- yes --> wait["window.waitEvents()<br/>sleep until something happens"] --> check
+    min -- no --> resized{"Was it resized?"}
+    resized -- yes --> rebuild["renderer.onResize()"] --> tick
+    resized -- no --> tick["dt = timer.tick()"]
+    tick --> update["game.update(dt, input)<br/>move things, read keys"]
+    update --> build["frame = game.buildFrame()<br/>describe what to draw"]
+    build --> draw["renderer.drawFrame(frame)"]
+    draw --> check
+```
+
+### Why each step is there
+
+- **Poll events first.** Without this, Windows thinks the program has frozen, and key states never update.
+- **Skip minimized windows.** A minimized window has a size of zero. Vulkan cannot create a zero-sized swapchain, so the loop sleeps until the window is restored.
+- **Resize before drawing.** The swapchain images must match the window size, or presentation fails.
+- **Delta time.** `dt` is the number of seconds since the last frame. Writing `rotation += speed * dt` gives the same speed at 30 or 300 frames per second. The timer caps `dt` at 0.1 seconds so dragging the window does not make objects jump.
+- **Update, then build, then draw.** The game changes its state first, then takes a snapshot of it, then the renderer draws that snapshot. The renderer never reads game state directly.
+
+## 5. How data flows from the game to the screen
+
+This is the path one object takes every frame.
+
+```mermaid
+flowchart LR
+    subgraph game["Game (CPU, no Vulkan)"]
+        E["Entity<br/>name, Transform, texture path"]
+        T["Transform::matrix()<br/>translate * rotate * scale"]
+        Cam["Camera::viewProjection()"]
+    end
+    subgraph fd["FrameData"]
+        Q["QuadDraw<br/>model matrix + texture name"]
+        VP["viewProjection matrix"]
+    end
+    subgraph ren["Renderer (CPU, Vulkan calls)"]
+        TC["texture cache<br/>name to descriptor set"]
+        UBO["camera uniform buffer<br/>one per frame slot"]
+        PC["push constant<br/>model matrix"]
+    end
+    subgraph gpu["GPU shaders"]
+        VS["vertex shader<br/>viewProjection * model * corner"]
+        FS["fragment shader<br/>sample texture at UV"]
+    end
+
+    E --> T --> Q
+    Cam --> VP
+    Q -- "texture name" --> TC
+    Q -- "model" --> PC
+    VP --> UBO
+    UBO --> VS
+    PC --> VS
+    TC --> FS
+    VS --> FS --> Screen[("swapchain image")]
+```
+
+### Why three different ways to send data to the GPU?
+
+| Data | How it is sent | Why this way |
+|---|---|---|
+| Camera matrix | Uniform buffer, set 0 | Same for every object in a frame, so it is written once per frame |
+| Model matrix | Push constant | Different for every object and only 64 bytes; push constants are the fastest way to send small per-draw data |
+| Texture | Descriptor set, set 1 | Images cannot be pushed; they must be bound through a descriptor. Each texture has its own set, created once when it is loaded |
+
+## 6. Inside one frame
+
+`Renderer::drawFrame()` is covered in full detail in the renderer guide. Here is the short version.
+
+```mermaid
+flowchart TD
+    A["Resolve textures<br/>load any new ones from disk"] --> B["Wait until this frame slot's<br/>previous GPU work finished"]
+    B --> C["Acquire a swapchain image"]
+    C --> D["Wait if that image is<br/>still in use by older work"]
+    D --> E["Write camera matrix into<br/>this slot's uniform buffer"]
+    E --> F["Record commands:<br/>barriers, begin rendering,<br/>one draw per quad, end"]
+    F --> G["Submit to the GPU queue"]
+    G --> H["Present the image"]
+    H --> I["Move to the next frame slot"]
+```
+
+### Why "frame slots"?
+
+The CPU prepares frame N+1 while the GPU is still drawing frame N. That overlap is what makes rendering fast. But it means two frames are in flight at once, so anything the CPU writes each frame, like the camera buffer, needs two copies. `MAX_FRAMES_IN_FLIGHT = 2` sets how many copies exist and how far ahead the CPU may run.
+
+## 7. Texture loading
+
+```mermaid
+flowchart TD
+    req["textureDescriptor(name)"] --> found{"Already in<br/>the cache?"}
+    found -- yes --> ret["return its descriptor set"]
+    found -- no --> full{"256 textures<br/>already loaded?"}
+    full -- yes --> white1["warn, use white texture"]
+    full -- no --> load["Texture(context, assets/name)"]
+    load --> ok{"File loaded?"}
+    ok -- no --> white2["warn once, use white texture"]
+    ok -- yes --> ds["allocate a descriptor set<br/>pointing at the new texture"]
+    white1 --> store["store in cache"]
+    white2 --> store
+    ds --> store
+    store --> ret
+```
+
+Inside the `Texture` constructor:
+
+```mermaid
+sequenceDiagram
+    participant CPU
+    participant Staging as Staging buffer (CPU visible)
+    participant Image as GPU image (device local)
+    participant Q as Graphics queue
+
+    CPU->>CPU: stb_image decodes the file to RGBA pixels
+    CPU->>Staging: copy pixels
+    CPU->>Q: one-time command buffer
+    Q->>Image: barrier: Undefined to TransferDst
+    Staging->>Image: copyBufferToImage
+    Q->>Image: barrier: TransferDst to ShaderReadOnly
+    CPU->>Q: wait until done
+    CPU->>CPU: free staging buffer, create image view and sampler
+```
+
+### Why a staging buffer?
+
+The fastest GPU memory cannot be written by the CPU at all. So the pixels go into a temporary buffer the CPU can write, and the GPU copies them into fast memory. `Buffer::createDeviceLocal()` does the same thing for the quad's index buffer.
+
+### Why cache textures by name?
+
+Loading an image means reading a file and waiting for the GPU. Doing that every frame would be very slow. The cache means each file is loaded once, no matter how many objects use it.
+
+## 8. Window resize
+
+```mermaid
+sequenceDiagram
+    participant OS
+    participant Win as Window
+    participant App as Application
+    participant Ren as Renderer
+    participant Sc as Swapchain
+
+    OS->>Win: framebuffer size changed
+    Win->>Win: resized_ = true
+    App->>Win: consumeResized() returns true
+    App->>Ren: onResize()
+    Ren->>Ren: device.waitIdle()
+    Ren->>Ren: free per-image command buffers and semaphores
+    Ren->>Sc: recreate()
+    Sc->>Sc: new swapchain from the old one
+    Sc->>Sc: new image views and depth image
+    Ren->>Ren: new per-image command buffers and semaphores
+    Ren->>Ren: rebuild pipeline only if the color format changed
+```
+
+The renderer also notices on its own when Vulkan reports the swapchain is out of date, and runs the same steps at the start of the next frame.
+
+The pipeline is usually kept because the viewport and scissor are "dynamic state": they are set while recording each frame, not baked into the pipeline.
+
+## 9. Shutdown and ownership
+
+Nearly every class cleans up in its destructor. This pattern is called RAII: the object that creates a resource also frees it, automatically, when the object goes away. C++ destroys members in the reverse of their declaration order, so declaration order controls cleanup order.
+
+```mermaid
+flowchart TD
+    A["run() returns after renderer.waitIdle()"] --> B["~Game: plain data"]
+    B --> C["~Renderer body:<br/>wait idle, destroy semaphores,<br/>descriptor pool and layouts, command pool"]
+    C --> D["~Pipeline"]
+    D --> E["~Texture for each cached texture"]
+    E --> F["~Buffer: quad index buffer,<br/>camera buffers"]
+    F --> G["~Swapchain: depth image,<br/>image views, swapchain"]
+    G --> H["~VulkanContext: upload pool,<br/>allocator, device, surface, instance"]
+    H --> I["~Input"]
+    I --> J["~Window: destroy window,<br/>terminate GLFW"]
+```
+
+### Why this order matters
+
+- Everything made from the device must be destroyed before the device. That is why `VulkanContext` is the **first** member of `Renderer`: it is destroyed **last**.
+- The Vulkan surface belongs to the window. That is why `Window` is the first member of `Application`: the window outlives the renderer.
+- `waitIdle()` runs first so nothing is destroyed while the GPU is still using it.
+
+`Buffer` can be moved but not copied. If two `Buffer` objects pointed at the same GPU buffer, both destructors would free it, which crashes. Moving transfers ownership and empties the source, so exactly one object frees each buffer.
+
+## 10. The build
+
+```mermaid
+flowchart LR
+    subgraph src["Source tree"]
+        cpp["src/**/*.cpp"]
+        glsl["shaders/*.vert, *.frag"]
+        assets["assets/"]
+    end
+    subgraph cmake["CMake build"]
+        cxx["C++ compiler"]
+        glslc["glslc"]
+        copy["copy_directory"]
+    end
+    subgraph bin["build-mingw/bin/"]
+        exe["VulkanEngine.exe"]
+        spv["shaders/*.spv"]
+        out["assets/"]
+    end
+    cpp --> cxx --> exe
+    glsl --> glslc --> spv
+    assets --> copy --> out
+```
+
+At runtime, `FileSystem` finds the folder containing `VulkanEngine.exe` and loads `shaders/` and `assets/` from beside it. That is why the program works no matter which folder you start it from.
+
+External libraries:
+
+| Library | Where it comes from | Used for |
+|---|---|---|
+| Vulkan, GLM, VMA | Installed Vulkan SDK | GPU API, math, GPU memory allocation |
+| GLFW | `third_party/glfw` (prebuilt for MinGW) | Window and keyboard |
+| stb_image | `third_party/stb` | Decoding image files |
+| vk-bootstrap | Downloaded by CMake | Shortens instance, device and swapchain setup |
+
+## 11. How to add things
+
+| You want to | Change |
+|---|---|
+| Add an object | Push an `Entity` in the `Game` constructor in `game/Game.cpp` |
+| Give it a picture | Put the image in `assets/textures/` and set the entity's `texture` to `"textures/name.png"` |
+| Move it every frame | Change its `transform` in `Game::update()`, multiplying speeds by `deltaSeconds` |
+| Use a new key | Add it to `Key` in `core/Input.hpp` and to the switch in `core/Input.cpp` |
+| Add a field to entities, like velocity | Add it to `Entity` in `game/Scene.hpp` |
+| Pan or zoom the view | Change `camera_.position` or `camera_.zoom` in `Game::update()` |
+| Add a shader | Put it in `shaders/` and list it in `SHADER_SOURCES` in `CMakeLists.txt` |
+| Draw something other than quads | Extend `FrameData` with a new draw type and teach `Renderer` to draw it |
