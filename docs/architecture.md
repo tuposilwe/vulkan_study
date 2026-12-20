@@ -408,7 +408,8 @@ External libraries:
 | Draw pixel art crisp | Set the entity's `filter` to `TextureFilter::Nearest`. The default, `Linear`, smooths the image |
 | Free a level's textures | Call `renderer_.unloadTexture("textures/name.png")` from `Application`. It is safe while frames are in flight |
 | Put it in front of or behind others | Set the entity's `layer`. Higher layers draw on top; equal layers keep scene order |
-| Make it fall and collide | Create it with `addBox(name, transform, BodyType::Dynamic, color)` in `Game`. `BodyType::Static` makes ground and walls. The transform's scale is the collision box's size |
+| Fit a picture to a fixed size | Set the entity's `fit`. `KeepAspect` (default) widens the quad to the image's proportions; `Crop` keeps the quad's size and shows the middle of the image; `Stretch` squeezes the whole image in |
+| Make it fall and collide | Create it with `addBox(name, transform, BodyType::Dynamic, color, texture)` in `Game`. It uses `TextureFit::Crop`, so the drawn box is the collision box. `BodyType::Static` makes ground and walls. The transform's scale is the collision box's size |
 | Push a physics object | Call Box2D on the entity's `body`, such as `b2Body_ApplyLinearImpulseToCenter(entity.body, {0, -5}, true)`. Do not set its `transform`; the body overwrites it after every step |
 | Change gravity | `GRAVITY` in `game/Physics.hpp`. Positive y is down |
 | Move it every frame | Change its `transform` in `Game::update()`, multiplying speeds by `deltaSeconds` |

@@ -27,9 +27,12 @@ public:
     bool wantsToQuit() const { return wantsToQuit_; }
 
 private:
-    // Adds a plain colored box to the scene, with a physics body.
-    void addBox(const std::string &name, const Transform &transform, BodyType type, glm::vec4 color);
-    // Drops a box of random size and color from above the screen.
+    // Adds a box to the scene, with a physics body. With a texture, the box
+    // shows the middle of the image (TextureFit::Crop), so what is drawn
+    // matches the collision box exactly.
+    void addBox(const std::string &name, const Transform &transform, BodyType type, glm::vec4 color,
+                const std::string &texture = "");
+    // Drops a box of random size and angle from above the screen.
     void dropBox();
     // Copies every dynamic body's position into its entity, and removes
     // entities that fell out of the world.
@@ -44,7 +47,7 @@ private:
     // Space drops one box per press, not one per frame while held.
     bool spaceWasDown_ = false;
     int boxCount_ = 0;
-    // Random sizes, colors and positions for dropped boxes. A fixed seed
+    // Random sizes, angles and positions for dropped boxes. A fixed seed
     // gives the same sequence every run, which helps when debugging.
     std::mt19937 random_{12345};
 

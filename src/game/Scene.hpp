@@ -18,6 +18,9 @@ struct Entity
     std::string texture;
     // Linear for smooth images, Nearest for crisp pixel art.
     TextureFilter filter = TextureFilter::Linear;
+    // How the image fills the quad. Physics bodies use Crop, so the drawn
+    // quad is exactly the collision box.
+    TextureFit fit = TextureFit::KeepAspect;
     // Draw order. Higher layers are drawn later, so they appear on top.
     // Entities on the same layer keep the order they have in the scene.
     int layer = 0;

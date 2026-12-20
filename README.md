@@ -51,7 +51,7 @@ Expected startup output resembles:
     Texture array: 16384 slots
     MSAA: 4x
 
-Controls: the left and right arrow keys rotate the quad, and Escape quits.
+Controls: Space drops a box onto the pile, and Escape quits.
 
 ## Project layout
 
