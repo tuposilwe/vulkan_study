@@ -12,7 +12,7 @@ Application::Application()
 {
     // Load every texture the starting scene uses now, so the first frames
     // do not pause to read image files.
-    for (const QuadDraw &quad : game_.buildFrame().quads)
+    for (const QuadDraw &quad : game_.buildFrame(window_.aspectRatio()).quads)
         renderer_.preloadTexture(quad.texture);
 }
 
@@ -42,7 +42,7 @@ void Application::run()
         // The game changes its state, then describes what to draw as plain
         // data. The renderer turns that description into GPU work.
         game_.update(deltaSeconds, input_);
-        renderer_.drawFrame(game_.buildFrame());
+        renderer_.drawFrame(game_.buildFrame(window_.aspectRatio()));
     }
 
     // The GPU may still be drawing the last frames. Wait for it before the

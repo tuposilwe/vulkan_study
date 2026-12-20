@@ -176,7 +176,7 @@ flowchart LR
     subgraph game["Game (CPU, no Vulkan)"]
         E["Entity<br/>name, Transform, texture path, layer"]
         T["Transform::matrix()<br/>translate * rotate * scale"]
-        Cam["Camera::viewProjection()"]
+        Cam["Camera::viewProjection(aspect)<br/>window width / height"]
     end
     subgraph fd["FrameData"]
         Q["QuadDraw<br/>model matrix + texture name"]
@@ -202,6 +202,17 @@ flowchart LR
     TC --> FS
     VS --> FS --> Screen[("swapchain image")]
 ```
+
+### Why nothing looks stretched
+
+Two things could squash a picture, and each is corrected in a different place:
+
+| Problem | Fixed by |
+|---|---|
+| The window is wider than it is tall, but Vulkan's screen space is -1 to 1 on both axes | `Camera::viewProjection` divides x by the window's aspect ratio, which `Application` reads from the window every frame |
+| The quad in the shader is a square, but most images are not | The renderer widens each quad by its texture's width / height before drawing |
+
+So at zoom 1 the screen always shows 2 world units vertically, and the visible width grows or shrinks with the window. A tall, narrow window shows less of the world at the sides.
 
 ### Why three different ways to send data to the GPU?
 
@@ -374,5 +385,6 @@ External libraries:
 | Use a new key | Add it to `Key` in `core/Input.hpp` and to the switch in `core/Input.cpp` |
 | Add a field to entities, like velocity | Add it to `Entity` in `game/Scene.hpp` |
 | Pan or zoom the view | Change `camera_.position` or `camera_.zoom` in `Game::update()` |
+| Change an object's size | Set `transform.scale`. At scale 1 a sprite is 1 world unit tall and as wide as its image's proportions; the screen is 2 units tall at zoom 1 |
 | Add a shader | Put it in `shaders/` and list it in `SHADER_SOURCES` in `CMakeLists.txt` |
 | Draw something other than quads | Extend `FrameData` with a new draw type and teach `Renderer` to draw it |

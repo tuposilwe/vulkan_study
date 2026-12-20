@@ -46,6 +46,9 @@ private:
     {
         std::unique_ptr<Texture> texture;
         vk::DescriptorSet descriptorSet{};
+        // Image width divided by height. Quads are widened by this so the
+        // picture keeps its proportions.
+        float aspectRatio = 1.0f;
     };
 
     void createDescriptors();
@@ -53,10 +56,11 @@ private:
     void createPerImageResources();
     void destroyPerImageResources();
     void createSyncObjects();
-    vk::DescriptorSet textureDescriptor(const std::string &name);
+    // Returns the cached texture for an asset name, loading it on first use.
+    const TextureSlot &textureSlot(const std::string &name);
     vk::DescriptorSet createTextureDescriptor(const Texture &texture);
     void recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                             const std::vector<vk::DescriptorSet> &quadTextures);
+                             const std::vector<const TextureSlot *> &quadTextures);
 
     // Members are destroyed in reverse order, so the context is declared
     // first and outlives every resource created from it.

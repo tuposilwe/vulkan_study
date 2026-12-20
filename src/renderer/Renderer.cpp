@@ -4,6 +4,8 @@
 
 #include "core/FileSystem.hpp"
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <iostream>
 #include <stdexcept>
 
@@ -136,12 +138,14 @@ vk::DescriptorSet Renderer::createTextureDescriptor(const Texture &texture)
     return set;
 }
 
-vk::DescriptorSet Renderer::textureDescriptor(const std::string &name)
+const Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
 {
     auto found = textures_.find(name);
     if (found != textures_.end())
-        return found->second.descriptorSet;
+        return found->second;
 
+    // Failed or over-limit entries fall back to the white texture, which is
+    // square, so their aspect ratio stays 1.
     TextureSlot slot{};
     if (textures_.size() >= MAX_TEXTURES)
     {
@@ -154,6 +158,8 @@ vk::DescriptorSet Renderer::textureDescriptor(const std::string &name)
         {
             slot.texture = std::make_unique<Texture>(context_, FileSystem::assetPath(name));
             slot.descriptorSet = createTextureDescriptor(*slot.texture);
+            slot.aspectRatio = static_cast<float>(slot.texture->width()) /
+                               static_cast<float>(slot.texture->height());
         }
         catch (const std::exception &e)
         {
@@ -164,14 +170,14 @@ vk::DescriptorSet Renderer::textureDescriptor(const std::string &name)
             slot.descriptorSet = textures_.at("").descriptorSet;
         }
     }
-    vk::DescriptorSet set = slot.descriptorSet;
-    textures_.emplace(name, std::move(slot));
-    return set;
+    // References to unordered_map elements stay valid when the map grows,
+    // so callers may keep this reference for the rest of the frame.
+    return textures_.emplace(name, std::move(slot)).first->second;
 }
 
 void Renderer::preloadTexture(const std::string &name)
 {
-    textureDescriptor(name);
+    textureSlot(name);
 }
 
 void Renderer::createPipeline()
@@ -258,10 +264,10 @@ void Renderer::drawFrame(const FrameData &frame)
 
     // Step 1: look up every texture first. A texture used for the first time is
     // loaded here, before this frame's GPU work starts.
-    std::vector<vk::DescriptorSet> quadTextures;
+    std::vector<const TextureSlot *> quadTextures;
     quadTextures.reserve(frame.quads.size());
     for (const QuadDraw &quad : frame.quads)
-        quadTextures.push_back(textureDescriptor(quad.texture));
+        quadTextures.push_back(&textureSlot(quad.texture));
 
     vk::Device device = context_.device();
 
@@ -339,7 +345,7 @@ void Renderer::drawFrame(const FrameData &frame)
 }
 
 void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                                   const std::vector<vk::DescriptorSet> &quadTextures)
+                                   const std::vector<const TextureSlot *> &quadTextures)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -391,13 +397,21 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
     vk::DescriptorSet boundTexture{};
     for (size_t i = 0; i < frame.quads.size(); ++i)
     {
+        const TextureSlot &texture = *quadTextures[i];
+
         // Rebind set 1 only when the texture changes between quads.
-        if (quadTextures[i] != boundTexture)
+        if (texture.descriptorSet != boundTexture)
         {
-            boundTexture = quadTextures[i];
+            boundTexture = texture.descriptorSet;
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_->layout(), 1, boundTexture, {});
         }
-        QuadPushConstants push{frame.quads[i].model};
+
+        // The shader's quad is a unit square. Widen or narrow it to the
+        // image's proportions so pictures are not squashed. This scale is
+        // applied first, in the quad's own space, so rotation and the
+        // entity's scale act on the correctly shaped sprite.
+        glm::mat4 model = glm::scale(frame.quads[i].model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
+        QuadPushConstants push{model};
         cmd.pushConstants<QuadPushConstants>(pipeline_->layout(), vk::ShaderStageFlagBits::eVertex, 0, push);
         cmd.drawIndexed(6, 1, 0, 0, 0);
     }

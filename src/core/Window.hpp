@@ -25,6 +25,8 @@ public:
     // Framebuffer size in pixels. It is zero while the window is minimized.
     void framebufferSize(uint32_t &width, uint32_t &height) const;
     bool isMinimized() const;
+    // Width divided by height of the framebuffer. Returns 1 while minimized.
+    float aspectRatio() const;
 
     // Returns true once after the framebuffer size changed.
     bool consumeResized();

@@ -37,10 +37,10 @@ void Game::update(float deltaSeconds, const Input &input)
 
 // Takes a snapshot of the scene for the renderer: one QuadDraw per entity,
 // plus the camera matrix. Called once per frame, after update().
-FrameData Game::buildFrame() const
+FrameData Game::buildFrame(float aspectRatio) const
 {
     FrameData frame{};
-    frame.viewProjection = camera_.viewProjection();
+    frame.viewProjection = camera_.viewProjection(aspectRatio);
 
     // Transparent sprites must be drawn back to front: each one blends with
     // whatever is already on screen. Sort by layer, lowest first. A stable

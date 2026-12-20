@@ -16,7 +16,9 @@ public:
     Game();
 
     void update(float deltaSeconds, const Input &input);
-    FrameData buildFrame() const;
+    // aspectRatio is the window's width divided by its height. The camera
+    // needs it so the picture is not stretched to the window's shape.
+    FrameData buildFrame(float aspectRatio) const;
     bool wantsToQuit() const { return wantsToQuit_; }
 
 private:

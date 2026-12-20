@@ -181,7 +181,7 @@ flowchart TD
     H --> loop{"next quad?"}
     loop -- yes --> tex{"texture differs<br/>from last quad?"}
     tex -- yes --> bind["bind set 1: its texture"] --> push
-    tex -- no --> push["push model matrix"]
+    tex -- no --> push["push model matrix<br/>widened by the texture's aspect ratio"]
     push --> draw["drawIndexed 6 indices"] --> loop
     loop -- no --> I["endRendering"]
     I --> J["barrier: swapchain image<br/>ColorAttachmentOptimal to PresentSrc"]
