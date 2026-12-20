@@ -72,7 +72,7 @@ classDiagram
 
 ```mermaid
 flowchart TD
-    A["vkb::InstanceBuilder<br/>require Vulkan 1.3<br/>validation layers + debug messenger"] --> B["glfwCreateWindowSurface<br/>Vulkan's handle to the window"]
+    A["vkb::InstanceBuilder<br/>require Vulkan 1.3<br/>Debug builds: validation layers<br/>+ debug messenger"] --> B["glfwCreateWindowSurface<br/>Vulkan's handle to the window"]
     B --> C["vkb::PhysicalDeviceSelector<br/>a GPU that can present to the surface"]
     C --> D["vkb::DeviceBuilder<br/>enable dynamicRendering,<br/>synchronization2, timelineSemaphore,<br/>descriptor indexing"]
     D --> E["get graphics queue<br/>and its family index"]
@@ -82,7 +82,7 @@ flowchart TD
 
 ### Why each piece
 
-- **Instance.** The connection between the program and the Vulkan driver. Validation layers are switched on here; they check every call and print mistakes.
+- **Instance.** The connection between the program and the Vulkan driver. Validation layers are switched on here in Debug builds; they check every call and print mistakes. Release builds leave them off, because they add about 20% to every frame (see build-notes.md).
 - **Surface.** Vulkan does not know what a window is. The surface is the bridge, and GLFW creates the right one for Windows.
 - **Physical device.** The actual GPU. vk-bootstrap picks one that can draw and present to the surface.
 - **Logical device.** The program's private connection to that GPU. Features must be turned on now; using a feature that was not enabled is an error.

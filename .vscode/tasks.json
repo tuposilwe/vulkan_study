@@ -20,6 +20,19 @@
             "command": "${workspaceFolder}/build-mingw/bin/VulkanEngine.exe",
             "dependsOn": "CMake: build",
             "problemMatcher": []
+        },
+        {
+            "label": "CMake: build release",
+            "type": "shell",
+            "command": "cmake -S . -B build-mingw-release -G \"MinGW Makefiles\" -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release && cmake --build build-mingw-release",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Run VulkanEngine (release)",
+            "type": "shell",
+            "command": "${workspaceFolder}/build-mingw-release/bin/VulkanEngine.exe",
+            "dependsOn": "CMake: build release",
+            "problemMatcher": []
         }
     ]
 }

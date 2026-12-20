@@ -2,6 +2,14 @@ cmake_minimum_required(VERSION 3.20)
 project(VulkanEngine LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Debug unless asked otherwise. Debug turns on the Vulkan validation layers
+# and keeps optimizations off for the debugger. Release (-O3, NDEBUG) turns
+# validation off:
+#   cmake -S . -B build-mingw-release -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Debug or Release" FORCE)
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

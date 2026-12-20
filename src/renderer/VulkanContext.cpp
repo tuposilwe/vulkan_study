@@ -9,20 +9,59 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
+
+namespace
+{
+// Validation layers check every Vulkan call and report mistakes. That is
+// invaluable while developing, but it slows startup and every call, so it is
+// on only in Debug builds. Release builds define NDEBUG.
+//
+// The environment variable VULKAN_STUDY_VALIDATION overrides this: set it to
+// 1 to check a Release build, or 0 to run a Debug build at full speed.
+bool validationWanted()
+{
+#ifdef NDEBUG
+    bool wanted = false;
+#else
+    bool wanted = true;
+#endif
+    if (const char *value = std::getenv("VULKAN_STUDY_VALIDATION"))
+        wanted = std::string_view(value) != "0";
+    return wanted;
+}
+} // namespace
 
 VulkanContext::VulkanContext(const Window &window)
 {
     // The renderer needs Vulkan 1.3 for core dynamic rendering,
     // Synchronization 2, and timeline semaphore support.
-    auto instanceResult = vkb::InstanceBuilder{}
-                              .set_app_name("Vulkan Study")
-                              .set_engine_name("Vulkan Study")
-                              .require_api_version(1, 3, 0)
-                              .request_validation_layers()
-                              .use_default_debug_messenger()
-                              .build();
+    const bool validation = validationWanted();
+    vkb::InstanceBuilder builder;
+    builder.set_app_name("Vulkan Study")
+        .set_engine_name("Vulkan Study")
+        .require_api_version(1, 3, 0);
+    if (validation)
+    {
+        // "Request", not "require": if the layers are not installed (no
+        // Vulkan SDK on this PC) the program runs without them. The debug
+        // messenger prints what the layers report, and also turns on the
+        // VK_EXT_debug_utils extension.
+        builder.request_validation_layers().use_default_debug_messenger();
+    }
+    else
+    {
+        // Without validation, still turn on VK_EXT_debug_utils when the
+        // system has it, so tools such as RenderDoc show the object names
+        // and command labels. With no tool attached the calls do nothing.
+        auto system = vkb::SystemInfo::get_system_info();
+        if (system && system.value().is_extension_available(VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
+            builder.enable_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    }
+    auto instanceResult = builder.build();
     if (!instanceResult)
         throw std::runtime_error("Failed to create Vulkan instance: " + instanceResult.error().message());
     vkbInstance_ = instanceResult.value();
@@ -139,6 +178,7 @@ VulkanContext::VulkanContext(const Window &window)
     DebugUtils::setName(device_, uploadFence_, "Upload fence");
 
     std::cout << "GPU: " << physicalDeviceResult.value().properties.deviceName << "\n"
+              << "Validation layers: " << (validation ? "on" : "off") << "\n"
               << "Dynamic rendering, Synchronization 2, timeline semaphores and bindless descriptor indexing enabled\n";
     if (transferQueue_)
         std::cout << "Transfer queue: family " << transferQueueFamily_ << "\n";

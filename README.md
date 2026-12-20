@@ -37,11 +37,14 @@ GLFW is included prebuilt in third_party/glfw.
     cmake --build build-mingw
     .\build-mingw\bin\VulkanEngine.exe
 
-In VS Code, the default build task runs the build, and the "Run VulkanEngine" task builds and starts it.
+This is a Debug build, with the Vulkan validation layers on. For a Release build without them, see [docs/build-notes.md](docs/build-notes.md).
+
+In VS Code, the default build task runs the build, and the "Run VulkanEngine" task builds and starts it. "Run VulkanEngine (release)" builds and starts the Release version.
 
 Expected startup output resembles:
 
     GPU: Quadro K620
+    Validation layers: on
     Dynamic rendering, Synchronization 2, timeline semaphores and bindless descriptor indexing enabled
     Transfer queue: family 1
     Swapchain: 1280x720
