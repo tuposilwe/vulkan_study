@@ -17,7 +17,7 @@ flowchart LR
   - `setName(device, handle, "name")` attaches a name to any Vulkan object.
   - `DebugUtils::Label label(cmd, "name", color)` opens a labeled group of commands and closes it when `label` goes out of scope.
   - `beginLabel` and `endLabel` do the same by hand, for a group that must end at a specific line.
-- The extension is enabled because vk-bootstrap turns it on together with the debug messenger (`use_default_debug_messenger()` in VulkanContext.cpp). If you ever turn validation off, the function pointers stay null and every DebugUtils call silently does nothing. The program still runs, but captures show no names.
+- The extension is enabled in every build. With validation on, vk-bootstrap turns it on together with the debug messenger (`use_default_debug_messenger()` in VulkanContext.cpp). With validation off, VulkanContext enables it on its own when the driver offers it. If a driver lacks it, the function pointers stay null and every DebugUtils call silently does nothing. The program still runs, but captures show no names.
 - Names also improve validation messages. An error then mentions `VkBuffer 0x3000... [Camera buffer, slot 1]` instead of a bare handle.
 
 ## What is named
