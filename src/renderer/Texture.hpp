@@ -6,6 +6,18 @@
 
 class VulkanContext;
 
+// What a texture's pixels mean, which decides its GPU format.
+enum class TextureFormat
+{
+    // Pictures: 4 bytes per pixel (red, green, blue, alpha). The colors are
+    // sRGB, the way image files store them, and the GPU converts them to
+    // linear values when the shader samples. Alpha is always linear.
+    ColorSrgb,
+    // Data, not color: 1 byte per pixel, read as is. Used for the font's
+    // distance field, where an sRGB conversion would bend the distances.
+    LinearR8,
+};
+
 // A 2D image loaded from a file, ready for sampling in a fragment shader.
 // It holds only the image and its view; samplers are shared and live in
 // the Renderer, so one texture can be drawn smooth or pixelated.
@@ -17,9 +29,10 @@ class VulkanContext;
 class Texture
 {
 public:
-    // Uses RGBA pixels already in memory, four bytes per pixel. Files are
-    // decoded into pixels by TextureLoader.
-    Texture(const VulkanContext &context, const void *rgbaPixels, uint32_t width, uint32_t height);
+    // Uses pixels already in memory: four bytes per pixel for ColorSrgb, one
+    // for LinearR8. Files are decoded into RGBA pixels by TextureLoader.
+    Texture(const VulkanContext &context, const void *pixels, uint32_t width, uint32_t height,
+            TextureFormat format = TextureFormat::ColorSrgb);
     ~Texture();
 
     Texture(const Texture &) = delete;
@@ -55,7 +68,7 @@ public:
     uint32_t mipLevels() const { return mipLevels_; }
 
 private:
-    void create(const void *rgbaPixels);
+    void create(const void *pixels, uint32_t bytesPerPixel);
 
     const VulkanContext &context_;
     vk::Image image_{};
@@ -65,4 +78,5 @@ private:
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     uint32_t mipLevels_ = 1;
+    vk::Format format_ = vk::Format::eUndefined;
 };

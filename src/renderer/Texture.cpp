@@ -11,8 +11,6 @@
 
 namespace
 {
-constexpr vk::Format TEXTURE_FORMAT = vk::Format::eR8G8B8A8Srgb;
-
 // One layout change for a range of mip levels. The queue family indices
 // stay "ignored" unless the barrier hands the image to another family.
 void mipBarrier(vk::CommandBuffer cmd, vk::Image image, uint32_t baseMip, uint32_t mipCount,
@@ -36,19 +34,29 @@ void mipBarrier(vk::CommandBuffer cmd, vk::Image image, uint32_t baseMip, uint32
 }
 } // namespace
 
-Texture::Texture(const VulkanContext &context, const void *rgbaPixels, uint32_t width, uint32_t height)
+Texture::Texture(const VulkanContext &context, const void *pixels, uint32_t width, uint32_t height,
+                 TextureFormat format)
     : context_(context), width_(width), height_(height)
 {
-    create(rgbaPixels);
+    if (format == TextureFormat::LinearR8)
+    {
+        format_ = vk::Format::eR8Unorm;
+        create(pixels, 1);
+    }
+    else
+    {
+        format_ = vk::Format::eR8G8B8A8Srgb;
+        create(pixels, 4);
+    }
 }
 
-void Texture::create(const void *rgbaPixels)
+void Texture::create(const void *pixels, uint32_t bytesPerPixel)
 {
     // Copy the pixels into a CPU-visible staging buffer. The GPU copies them
     // into the image later, when recordUpload's commands run.
-    vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(width_) * height_ * 4;
+    vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(width_) * height_ * bytesPerPixel;
     staging_ = Buffer(context_.allocator(), imageSize, vk::BufferUsageFlagBits::eTransferSrc, true);
-    staging_.write(rgbaPixels, imageSize);
+    staging_.write(pixels, imageSize);
 
     // Mipmaps are smaller copies of the image, each half the size of the one
     // before, down to 1x1. A 512x256 image has 10 levels. When a sprite is
@@ -56,7 +64,7 @@ void Texture::create(const void *rgbaPixels)
     // of skipping over most pixels of the full image, which would shimmer.
     // Each level is made by a filtered blit from the one above, so the
     // format must support linear blits; without that, use one level.
-    vk::FormatProperties formatProperties = context_.physicalDevice().getFormatProperties(TEXTURE_FORMAT);
+    vk::FormatProperties formatProperties = context_.physicalDevice().getFormatProperties(format_);
     const vk::FormatFeatureFlags blitFeatures = vk::FormatFeatureFlagBits::eBlitSrc |
                                                 vk::FormatFeatureFlagBits::eBlitDst |
                                                 vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
@@ -67,7 +75,7 @@ void Texture::create(const void *rgbaPixels)
     // the mip blits, and is finally sampled by the fragment shader.
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = static_cast<VkFormat>(TEXTURE_FORMAT);
+    imageInfo.format = static_cast<VkFormat>(format_);
     imageInfo.extent = VkExtent3D{width_, height_, 1};
     imageInfo.mipLevels = mipLevels_;
     imageInfo.arrayLayers = 1;
@@ -88,7 +96,7 @@ void Texture::create(const void *rgbaPixels)
     // There is no sampler here: how a texture is filtered is chosen per
     // sprite, from a few samplers the Renderer shares between all textures.
     imageView_ = context_.device().createImageView(vk::ImageViewCreateInfo{
-        {}, image_, vk::ImageViewType::e2D, TEXTURE_FORMAT, {},
+        {}, image_, vk::ImageViewType::e2D, format_, {},
         vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, mipLevels_, 0, 1}});
 }
 
