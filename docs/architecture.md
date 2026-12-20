@@ -164,6 +164,7 @@ flowchart TD
 - **Skip minimized windows.** A minimized window has a size of zero. Vulkan cannot create a zero-sized swapchain, so the loop sleeps until the window is restored.
 - **Resize before drawing.** The swapchain images must match the window size, or presentation fails.
 - **Delta time.** `dt` is the number of seconds since the last frame. Writing `rotation += speed * dt` gives the same speed at 30 or 300 frames per second. The timer caps `dt` at 0.1 seconds so dragging the window does not make objects jump.
+- **Sorted by layer.** `buildFrame` sorts entities by `layer` so transparent sprites are drawn back to front.
 - **Update, then build, then draw.** The game changes its state first, then takes a snapshot of it, then the renderer draws that snapshot. The renderer never reads game state directly.
 
 ## 5. How data flows from the game to the screen
@@ -173,7 +174,7 @@ This is the path one object takes every frame.
 ```mermaid
 flowchart LR
     subgraph game["Game (CPU, no Vulkan)"]
-        E["Entity<br/>name, Transform, texture path"]
+        E["Entity<br/>name, Transform, texture path, layer"]
         T["Transform::matrix()<br/>translate * rotate * scale"]
         Cam["Camera::viewProjection()"]
     end
@@ -367,7 +368,8 @@ External libraries:
 | You want to | Change |
 |---|---|
 | Add an object | Push an `Entity` in the `Game` constructor in `game/Game.cpp` |
-| Give it a picture | Put the image in `assets/textures/` and set the entity's `texture` to `"textures/name.png"` |
+| Give it a picture | Put the image in `assets/textures/` and set the entity's `texture` to `"textures/name.png"`. PNG transparency is supported |
+| Put it in front of or behind others | Set the entity's `layer`. Higher layers draw on top; equal layers keep scene order |
 | Move it every frame | Change its `transform` in `Game::update()`, multiplying speeds by `deltaSeconds` |
 | Use a new key | Add it to `Key` in `core/Input.hpp` and to the switch in `core/Input.cpp` |
 | Add a field to entities, like velocity | Add it to `Entity` in `game/Scene.hpp` |

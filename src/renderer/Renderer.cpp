@@ -184,6 +184,11 @@ void Renderer::createPipeline()
     config.descriptorSetLayouts = {cameraSetLayout_, textureSetLayout_};
     config.pushConstantSize = sizeof(QuadPushConstants);
     config.pushConstantStages = vk::ShaderStageFlagBits::eVertex;
+    // Quads are 2D sprites that may have transparent pixels. They blend with
+    // what is behind them and are drawn back to front in FrameData order, so
+    // the depth test is off. The depth image stays for future 3D pipelines.
+    config.alphaBlend = true;
+    config.depthTest = false;
     pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
 

@@ -174,7 +174,7 @@ flowchart TD
     A["begin command buffer"] --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
     B --> C["barrier: depth image<br/>Undefined to DepthStencilAttachmentOptimal"]
     C --> D["beginRendering<br/>color: clear to background<br/>depth: clear to 1.0"]
-    D --> E["bind pipeline"]
+    D --> E["bind pipeline<br/>alpha blending on, depth test off"]
     E --> F["bind set 0: camera for this slot"]
     F --> G["set viewport and scissor to window size"]
     G --> H["bind quad index buffer"]
@@ -211,6 +211,25 @@ Two choices in the first barriers are easy to get wrong:
 
 - **The color barrier's source stage is color attachment output, not top of pipe.** The submit waits on `imageAvailable` at the color attachment output stage. Using that same stage as the barrier's source chains the two, so the layout change happens only after the presentation engine has released the image.
 - **The depth barrier's source is the previous frame's depth writes.** Both frames in flight share one depth image. Without this, frame N+1 could clear it while frame N's fragments were still being tested.
+
+### Transparency and draw order
+
+The quad pipeline uses standard alpha blending. Each new pixel is mixed with the pixel already in the image:
+
+```text
+color = new.rgb * new.a + old.rgb * (1 - new.a)
+```
+
+An alpha of 1 covers what is behind, 0 leaves it untouched, and values in between mix the two.
+
+```mermaid
+flowchart LR
+    bg["clear to background"] --> l0["layer -1 quads"] --> l1["layer 0 quads"] --> l2["layer 1 quads"] --> out["final image"]
+```
+
+Blending depends on what is already drawn, so order matters: back to front. The game sorts entities by `layer` before building the FrameData, and the renderer draws quads in exactly that order.
+
+The depth test is turned off for this pipeline. With it on, a fully transparent pixel would still write depth and hide anything drawn behind it later, and quads at the same depth would hide each other in scene order. The depth image still exists, ready for a future 3D pipeline that sets `depthTest = true` in its `PipelineConfig`.
 
 ### Why no render pass?
 

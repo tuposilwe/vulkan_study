@@ -6,6 +6,9 @@
 
 #include <glm/gtc/constants.hpp>
 
+#include <algorithm>
+#include <vector>
+
 namespace
 {
 constexpr float ROTATION_SPEED = glm::half_pi<float>(); // radians per second
@@ -38,7 +41,19 @@ FrameData Game::buildFrame() const
 {
     FrameData frame{};
     frame.viewProjection = camera_.viewProjection();
+
+    // Transparent sprites must be drawn back to front: each one blends with
+    // whatever is already on screen. Sort by layer, lowest first. A stable
+    // sort keeps the scene order for entities on the same layer.
+    std::vector<const Entity *> ordered;
+    ordered.reserve(scene_.entities.size());
     for (const Entity &entity : scene_.entities)
-        frame.quads.push_back(QuadDraw{entity.transform.matrix(), entity.texture});
+        ordered.push_back(&entity);
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const Entity *a, const Entity *b)
+                     { return a->layer < b->layer; });
+
+    for (const Entity *entity : ordered)
+        frame.quads.push_back(QuadDraw{entity->transform.matrix(), entity->texture});
     return frame;
 }

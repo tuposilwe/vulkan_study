@@ -43,19 +43,36 @@ Pipeline::Pipeline(vk::Device device, const PipelineConfig &config)
         {}, false, false, vk::PolygonMode::eFill, vk::CullModeFlagBits::eNone,
         vk::FrontFace::eCounterClockwise, false, 0, 0, 0, 1.0f};
     vk::PipelineMultisampleStateCreateInfo multisampling{{}, vk::SampleCountFlagBits::e1};
-    vk::PipelineColorBlendAttachmentState blendAttachment{
-        false, vk::BlendFactor::eZero, vk::BlendFactor::eZero,
-        vk::BlendOp::eAdd, vk::BlendFactor::eZero, vk::BlendFactor::eZero,
-        vk::BlendOp::eAdd, vk::ColorComponentFlags{0xF}};
+    // Blending decides how a new pixel (source) combines with the pixel
+    // already in the image (destination). Standard alpha blending is:
+    //
+    //   color = source.rgb * source.a + destination.rgb * (1 - source.a)
+    //   alpha = source.a           + destination.a   * (1 - source.a)
+    //
+    // So alpha 1 replaces the old pixel, alpha 0 keeps it, and values in
+    // between mix the two. With blending off the new pixel always replaces it.
+    vk::PipelineColorBlendAttachmentState blendAttachment{};
+    blendAttachment.blendEnable = config.alphaBlend;
+    blendAttachment.srcColorBlendFactor = vk::BlendFactor::eSrcAlpha;
+    blendAttachment.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
+    blendAttachment.colorBlendOp = vk::BlendOp::eAdd;
+    blendAttachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
+    blendAttachment.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
+    blendAttachment.alphaBlendOp = vk::BlendOp::eAdd;
+    blendAttachment.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                                     vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
     vk::PipelineColorBlendStateCreateInfo blending{{}, false, vk::LogicOp::eCopy, 1, &blendAttachment};
     // Viewport and scissor are set per frame, so a resize does not need a
     // new pipeline.
     std::array<vk::DynamicState, 2> dynamicStates{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamicState{{}, dynamicStates};
-    // Enable the depth test so closer fragments hide fragments behind them.
+    // The depth test lets closer fragments hide fragments behind them, no
+    // matter the draw order. It does not work for transparent pixels: a
+    // see-through pixel would still write depth and hide what is drawn behind
+    // it later. Pipelines that blend usually turn it off and sort instead.
     vk::PipelineDepthStencilStateCreateInfo depthStencil{};
-    depthStencil.depthTestEnable = VK_TRUE;
-    depthStencil.depthWriteEnable = VK_TRUE;
+    depthStencil.depthTestEnable = config.depthTest;
+    depthStencil.depthWriteEnable = config.depthTest;
     depthStencil.depthCompareOp = vk::CompareOp::eLess;
     // Dynamic Rendering replaces a traditional render pass and framebuffer.
     vk::PipelineRenderingCreateInfo rendering{{}, 1, &config.colorFormat, config.depthFormat};

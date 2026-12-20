@@ -22,5 +22,7 @@ struct FrameData
     glm::vec4 clearColor{0.03f, 0.04f, 0.08f, 1.0f};
     // Camera transform applied to every object.
     glm::mat4 viewProjection{1.0f};
+    // Drawn in this order with alpha blending, so later quads appear on top.
+    // Put background objects first and foreground objects last.
     std::vector<QuadDraw> quads;
 };

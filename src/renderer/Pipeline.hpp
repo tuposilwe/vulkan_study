@@ -17,6 +17,12 @@ struct PipelineConfig
     // Push constants are small per-draw values, such as an object's transform.
     uint32_t pushConstantSize = 0;
     vk::ShaderStageFlags pushConstantStages{};
+    // Mix each new pixel with what is already on screen using its alpha, so
+    // transparent parts of an image show what is behind them.
+    bool alphaBlend = false;
+    // Compare against the depth image and skip pixels behind closer ones.
+    // 2D sprites turn this off and rely on draw order instead.
+    bool depthTest = true;
 };
 
 // A graphics pipeline and its layout, built for Dynamic Rendering.
