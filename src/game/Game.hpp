@@ -72,6 +72,8 @@ private:
     b2BodyId marioBody_ = b2_nullBodyId;
     // The platform that slides left and right; update() reverses it.
     b2BodyId rightPlatformBody_ = b2_nullBodyId;
+    // The lift near the right edge, moving up and down; update() reverses it.
+    b2BodyId liftBody_ = b2_nullBodyId;
     // The launch pad in the middle, and how long it stays lit after a
     // launch.
     b2BodyId trampolineBody_ = b2_nullBodyId;

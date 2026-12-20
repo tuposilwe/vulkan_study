@@ -75,6 +75,14 @@ constexpr float LEFT_PLATFORM_SPIN = 0.6f;
 constexpr float RIGHT_PLATFORM_MIN_X = 3.0f;
 constexpr float RIGHT_PLATFORM_MAX_X = 10.0f;
 constexpr float RIGHT_PLATFORM_SPEED = 2.0f;
+// The lift, a level platform near the right edge, moves up and down
+// between these heights at this speed. Its highest point stays below the
+// sliding platform, so the two never overlap.
+constexpr float LIFT_X = 12.0f;
+constexpr glm::vec2 LIFT_SIZE{3.5f, 0.4f};
+constexpr float LIFT_TOP_Y = 1.5f;
+constexpr float LIFT_BOTTOM_Y = 5.5f;
+constexpr float LIFT_SPEED = 1.5f;
 
 // Boxes drop every DROP_INTERVAL_START seconds at first; each gem takes
 // DROP_INTERVAL_PER_GEM off, down to DROP_INTERVAL_MIN. So the better the
@@ -120,6 +128,25 @@ constexpr glm::vec4 GEM_SHINE_COLOR{1.0f, 0.97f, 0.7f, 1.0f};
 constexpr glm::vec4 TEXT_OUTLINE{0.05f, 0.05f, 0.15f, 1.0f};
 constexpr glm::vec4 GOOD_COLOR{0.4f, 1.0f, 0.5f, 1.0f};
 constexpr glm::vec4 BAD_COLOR{1.0f, 0.4f, 0.35f, 1.0f};
+
+// Keeps a kinematic body going back and forth along one axis (0 for x, 1
+// for y) between min and max: once it passes an end, it is sent back the
+// other way at speed. Checking the direction too keeps it from flipping
+// back and forth while it is still past the end.
+void reverseAtEnds(b2BodyId body, int axis, float min, float max, float speed)
+{
+    b2Vec2 p = b2Body_GetPosition(body);
+    b2Vec2 v = b2Body_GetLinearVelocity(body);
+    float position = axis == 0 ? p.x : p.y;
+    float velocity = axis == 0 ? v.x : v.y;
+    float newVelocity = velocity;
+    if (position <= min && velocity < 0.0f)
+        newVelocity = speed;
+    else if (position >= max && velocity > 0.0f)
+        newVelocity = -speed;
+    if (newVelocity != velocity)
+        b2Body_SetLinearVelocity(body, axis == 0 ? b2Vec2{newVelocity, 0.0f} : b2Vec2{0.0f, newVelocity});
+}
 } // namespace
 
 Game::Game()
@@ -167,7 +194,7 @@ void Game::startRound()
                BodyType::Static, TRAMPOLINE_COLOR, "", TRAMPOLINE_RESTITUTION);
     trampolineBody_ = trampoline.body;
     trampolineFlashSeconds_ = 0.0f;
-    // Two kinematic platforms: Box2D moves them at the velocity they are
+    // Three kinematic platforms: Box2D moves them at the velocity they are
     // given, and they carry and push whatever touches them. Positive
     // rotation turns clockwise on screen, because y points down.
     Entity &left = addBox("left platform", Transform{{-9.0f, 1.5f}, 0.3f, {7.0f, 0.4f}}, BodyType::Kinematic,
@@ -177,6 +204,11 @@ void Game::startRound()
                            GROUND_COLOR);
     rightPlatformBody_ = right.body;
     b2Body_SetLinearVelocity(rightPlatformBody_, b2Vec2{-RIGHT_PLATFORM_SPEED, 0.0f});
+    // The lift starts at the bottom, going up (y points down, so up is -y).
+    Entity &lift =
+        addBox("lift", Transform{{LIFT_X, LIFT_BOTTOM_Y}, 0.0f, LIFT_SIZE}, BodyType::Kinematic, GROUND_COLOR);
+    liftBody_ = lift.body;
+    b2Body_SetLinearVelocity(liftBody_, b2Vec2{0.0f, -LIFT_SPEED});
 
     state_ = RoundState::Playing;
     score_ = 0;
@@ -339,15 +371,10 @@ void Game::update(float deltaSeconds, const Input &input)
                     });
     syncPhysics(deltaSeconds);
 
-    // Turn the right platform around once it passes an end of its track.
-    // Checking the direction too keeps it from flipping back and forth
-    // while it is still past the end.
-    b2Vec2 platform = b2Body_GetPosition(rightPlatformBody_);
-    b2Vec2 platformVelocity = b2Body_GetLinearVelocity(rightPlatformBody_);
-    if (platform.x <= RIGHT_PLATFORM_MIN_X && platformVelocity.x < 0.0f)
-        b2Body_SetLinearVelocity(rightPlatformBody_, b2Vec2{RIGHT_PLATFORM_SPEED, 0.0f});
-    else if (platform.x >= RIGHT_PLATFORM_MAX_X && platformVelocity.x > 0.0f)
-        b2Body_SetLinearVelocity(rightPlatformBody_, b2Vec2{-RIGHT_PLATFORM_SPEED, 0.0f});
+    // Turn the sliding platform and the lift around at the ends of their
+    // tracks.
+    reverseAtEnds(rightPlatformBody_, 0, RIGHT_PLATFORM_MIN_X, RIGHT_PLATFORM_MAX_X, RIGHT_PLATFORM_SPEED);
+    reverseAtEnds(liftBody_, 1, LIFT_TOP_Y, LIFT_BOTTOM_Y, LIFT_SPEED);
 
     // The launch pad: touching it sets Mario's upward speed. Only when he
     // is not already shooting up, so he is launched once per landing, not
