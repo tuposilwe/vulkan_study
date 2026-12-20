@@ -86,7 +86,7 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `core/FileSystem.*` | Finds shaders and assets next to the executable, reads binary files | The game must run from any folder, not only from the source tree |
 | `renderer/VulkanCommon.hpp` | Includes Vulkan and VMA in the right order | One place to get the include order right |
 | `renderer/VulkanContext.*` | Instance, surface, GPU, device, queue, memory allocator | These live for the whole program and almost everything needs them |
-| `renderer/Swapchain.*` | Swapchain images, their views, the depth image | These all depend on window size and are rebuilt together on resize |
+| `renderer/Swapchain.*` | Swapchain images and their views | These depend on window size and are rebuilt together on resize |
 | `renderer/Buffer.*` | One GPU buffer plus its memory, freed automatically | Creating a buffer by hand takes 20 lines; this makes it one |
 | `renderer/Texture.*` | Loads an image file into a GPU image the shader can sample | Same reason: hides staging, layout changes and sampler setup |
 | `renderer/Pipeline.*` | Loads shaders and builds the graphics pipeline | Pipeline creation is long and mostly fixed settings |
@@ -116,7 +116,7 @@ sequenceDiagram
     App->>Win: create 1280x720 GLFW window
     App->>Ren: construct with the window
     Ren->>Ctx: instance, surface, GPU, device, allocator
-    Ren->>Sc: swapchain, image views, depth image
+    Ren->>Sc: swapchain, image views
     Ren->>Ren: command pool, quad index buffer
     Ren->>Ren: descriptor layouts, pool, camera buffers
     Ren->>Ren: 1x1 white fallback texture
@@ -135,7 +135,7 @@ Each step needs the one before it:
 - The **surface** needs the window, because it is Vulkan's view of that window.
 - The **device** needs the surface, because the chosen GPU must be able to present to it.
 - The **swapchain** needs the device and surface.
-- The **pipeline** needs the swapchain's color format and the depth format, because it is compiled for those exact formats.
+- The **pipeline** needs the swapchain's color format, because it is compiled for that exact format.
 - The **game** is created after the renderer only so textures can be preloaded right away.
 
 ## 4. The main loop
@@ -305,7 +305,7 @@ sequenceDiagram
     Ren->>Ren: free per-image command buffers and semaphores
     Ren->>Sc: recreate()
     Sc->>Sc: new swapchain from the old one
-    Sc->>Sc: new image views and depth image
+    Sc->>Sc: new image views
     Ren->>Ren: new per-image command buffers and semaphores
     Ren->>Ren: rebuild pipeline only if the color format changed
 ```
@@ -325,7 +325,7 @@ flowchart TD
     C --> D["~Pipeline"]
     D --> E["~Texture for each cached texture"]
     E --> F["~Buffer: quad index buffer,<br/>camera buffers"]
-    F --> G["~Swapchain: depth image,<br/>image views, swapchain"]
+    F --> G["~Swapchain: image views,<br/>swapchain"]
     G --> H["~VulkanContext: upload pool,<br/>allocator, device, surface, instance"]
     H --> I["~Input"]
     I --> J["~Window: destroy window,<br/>terminate GLFW"]

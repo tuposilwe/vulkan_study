@@ -33,7 +33,6 @@ classDiagram
         recreate()
         image(i)
         imageView(i)
-        depthImageView()
     }
     class Pipeline {
         handle()
@@ -60,7 +59,7 @@ classDiagram
 | Class | Lifetime | Owns |
 |---|---|---|
 | `VulkanContext` | Whole program | Instance, surface, physical device, logical device, queue, VMA allocator, upload command pool |
-| `Swapchain` | Rebuilt on resize | Swapchain, its image views, depth image and depth view |
+| `Swapchain` | Rebuilt on resize | Swapchain and its image views |
 | `Pipeline` | Rebuilt if the color format changes | Pipeline layout and graphics pipeline |
 | `Texture` | Until shutdown, once loaded | Image, memory, image view, sampler |
 | `Buffer` | Until its owner frees it | Buffer and its memory |
@@ -105,12 +104,11 @@ flowchart LR
     I0 --> V0["view 0"]
     I1 --> V1["view 1"]
     I2 --> V2["view 2"]
-    D["depth image<br/>one, same size"] --> DV["depth view"]
 ```
 
 - **Images** belong to the presentation engine. The program never creates or destroys them individually.
 - **Image views** tell the pipeline how to read an image: format, 2D, color aspect. The program creates and destroys these.
-- **Depth image.** Stores how far away each pixel's surface is, so closer objects hide farther ones. There is only one, shared by both frames in flight. Each frame's first barrier waits for the previous frame's depth tests to finish before clearing it, which is cheap because the depth image is only needed while drawing. The renderer picks the first format the GPU supports out of D32, D32 with stencil, and D24 with stencil.
+- **No depth image.** 3D renderers add a depth image that stores how far away each pixel is. This renderer draws 2D sprites back to front instead, so it does not need one. Section 5 explains why.
 
 `recreate()` builds the new swapchain while passing in the old one, which lets the driver reuse resources, then destroys the old one.
 
@@ -172,9 +170,8 @@ Binary semaphores are on or off and are required by the swapchain. The timeline 
 ```mermaid
 flowchart TD
     A["begin command buffer"] --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
-    B --> C["barrier: depth image<br/>Undefined to DepthStencilAttachmentOptimal"]
-    C --> D["beginRendering<br/>color: clear to background<br/>depth: clear to 1.0"]
-    D --> E["bind pipeline<br/>alpha blending on, depth test off"]
+    B --> D["beginRendering<br/>color: clear to background"]
+    D --> E["bind pipeline<br/>alpha blending on"]
     E --> F["bind set 0: camera for this slot"]
     F --> G["set viewport and scissor to window size"]
     G --> H["bind quad index buffer"]
@@ -207,10 +204,7 @@ Each barrier names:
 - **src stage and access.** The earlier work that must finish, such as color attachment writes.
 - **dst stage and access.** The later work that must wait, such as presentation.
 
-Two choices in the first barriers are easy to get wrong:
-
-- **The color barrier's source stage is color attachment output, not top of pipe.** The submit waits on `imageAvailable` at the color attachment output stage. Using that same stage as the barrier's source chains the two, so the layout change happens only after the presentation engine has released the image.
-- **The depth barrier's source is the previous frame's depth writes.** Both frames in flight share one depth image. Without this, frame N+1 could clear it while frame N's fragments were still being tested.
+One choice in the first barrier is easy to get wrong: its source stage is color attachment output, not top of pipe. The submit waits on `imageAvailable` at the color attachment output stage. Using that same stage as the barrier's source chains the two, so the layout change happens only after the presentation engine has released the image.
 
 ### Transparency and draw order
 
@@ -229,7 +223,9 @@ flowchart LR
 
 Blending depends on what is already drawn, so order matters: back to front. The game sorts entities by `layer` before building the FrameData, and the renderer draws quads in exactly that order.
 
-The depth test is turned off for this pipeline. With it on, a fully transparent pixel would still write depth and hide anything drawn behind it later, and quads at the same depth would hide each other in scene order. The depth image still exists, ready for a future 3D pipeline that sets `depthTest = true` in its `PipelineConfig`.
+There is no depth test and no depth image. Sorting already puts sprites in the right order, and a depth test would break transparency: a fully transparent pixel would still write depth and hide anything drawn behind it later.
+
+If you add 3D later, you will need depth again. The usual setup is a depth image in `Swapchain`, opaque objects drawn first with depth test and writes on, then transparent objects sorted back to front with the depth test on and writes off.
 
 ### Why no render pass?
 

@@ -9,7 +9,7 @@
 class VulkanContext;
 
 // Owns everything whose size follows the window: the swapchain, its image
-// views and the depth image. Call recreate() after the window is resized.
+// views. Call recreate() after the window is resized.
 class Swapchain
 {
 public:
@@ -24,21 +24,15 @@ public:
 
     vk::SwapchainKHR handle() const { return swapchain_; }
     vk::Format colorFormat() const { return colorFormat_; }
-    vk::Format depthFormat() const { return depthFormat_; }
     vk::Extent2D extent() const { return extent_; }
     uint32_t imageCount() const { return static_cast<uint32_t>(images_.size()); }
     vk::Image image(uint32_t index) const { return images_[index]; }
     vk::ImageView imageView(uint32_t index) const { return imageViews_[index]; }
-    vk::Image depthImage() const { return depthImage_; }
-    vk::ImageView depthImageView() const { return depthImageView_; }
 
 private:
     void create(VkSwapchainKHR oldSwapchain);
     void createImageViews();
     void destroyImageViews();
-    vk::Format findDepthFormat() const;
-    void createDepthResources();
-    void destroyDepthResources();
 
     const VulkanContext &context_;
     vkb::Swapchain vkbSwapchain_{};
@@ -49,8 +43,4 @@ private:
     // the views that refer to them.
     std::vector<vk::Image> images_;
     std::vector<vk::ImageView> imageViews_;
-    vk::Format depthFormat_ = vk::Format::eUndefined;
-    vk::Image depthImage_{};
-    VmaAllocation depthAllocation_{};
-    vk::ImageView depthImageView_{};
 };

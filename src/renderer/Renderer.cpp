@@ -186,15 +186,12 @@ void Renderer::createPipeline()
     config.vertexShader = FileSystem::shaderPath("triangle.vert.spv");
     config.fragmentShader = FileSystem::shaderPath("triangle.frag.spv");
     config.colorFormat = swapchain_.colorFormat();
-    config.depthFormat = swapchain_.depthFormat();
     config.descriptorSetLayouts = {cameraSetLayout_, textureSetLayout_};
     config.pushConstantSize = sizeof(QuadPushConstants);
     config.pushConstantStages = vk::ShaderStageFlagBits::eVertex;
     // Quads are 2D sprites that may have transparent pixels. They blend with
-    // what is behind them and are drawn back to front in FrameData order, so
-    // the depth test is off. The depth image stays for future 3D pipelines.
+    // what is behind them and are drawn back to front in FrameData order.
     config.alphaBlend = true;
-    config.depthTest = false;
     pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
 
@@ -358,17 +355,9 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
                  vk::PipelineStageFlagBits2::eColorAttachmentOutput, {},
                  vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite);
 
-    // Prepare the depth image. There is only one depth image, shared by every
-    // frame in flight, so this barrier also waits for the previous frame's
-    // depth tests to finish before this frame clears and reuses it.
-    const vk::PipelineStageFlags2 depthStages =
-        vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests;
-    imageBarrier(cmd, swapchain_.depthImage(), vk::ImageAspectFlagBits::eDepth,
-                 vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthStencilAttachmentOptimal,
-                 depthStages, vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
-                 depthStages, vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eDepthStencilAttachmentWrite);
-
-    // Dynamic Rendering describes the attachments directly.
+    // Dynamic Rendering describes the attachments directly. There is only a
+    // color attachment: no depth image is needed because sprites are drawn
+    // back to front.
     vk::RenderingAttachmentInfo color{};
     color.imageView = swapchain_.imageView(imageIndex);
     color.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
@@ -376,16 +365,9 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
     color.storeOp = vk::AttachmentStoreOp::eStore;
     color.clearValue = vk::ClearValue{vk::ClearColorValue{
         frame.clearColor.r, frame.clearColor.g, frame.clearColor.b, frame.clearColor.a}};
-    // Clear depth to 1.0, the farthest value with the eLess comparison.
-    vk::RenderingAttachmentInfo depth{};
-    depth.imageView = swapchain_.depthImageView();
-    depth.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
-    depth.loadOp = vk::AttachmentLoadOp::eClear;
-    depth.storeOp = vk::AttachmentStoreOp::eDontCare;
-    depth.clearValue = vk::ClearValue{vk::ClearDepthStencilValue{1.0f, 0}};
 
     vk::Extent2D extent = swapchain_.extent();
-    cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color, &depth});
+    cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color});
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline_->handle());
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_->layout(), 0, cameraDescriptorSets_[currentFrame_], {});
     cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1});

@@ -60,7 +60,7 @@ Controls: the left and right arrow keys rotate the quad, and Escape quits.
     │   │   └── FileSystem.*      finds shaders and assets next to the executable
     │   ├── renderer/             all Vulkan code
     │   │   ├── VulkanContext.*   instance, surface, GPU, device, queue, allocator
-    │   │   ├── Swapchain.*       swapchain, image views, depth image, resize
+    │   │   ├── Swapchain.*       swapchain, image views, resize
     │   │   ├── Buffer.*          GPU buffers with automatic cleanup and uploads
     │   │   ├── Texture.*         loads an image file into a sampled GPU image
     │   │   ├── Pipeline.*        shader loading and graphics pipeline creation

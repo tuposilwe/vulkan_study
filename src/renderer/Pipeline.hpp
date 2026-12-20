@@ -11,7 +11,6 @@ struct PipelineConfig
     std::filesystem::path vertexShader;
     std::filesystem::path fragmentShader;
     vk::Format colorFormat = vk::Format::eUndefined;
-    vk::Format depthFormat = vk::Format::eUndefined;
     // Layouts in set-number order: element 0 is set 0, and so on.
     std::vector<vk::DescriptorSetLayout> descriptorSetLayouts;
     // Push constants are small per-draw values, such as an object's transform.
@@ -20,9 +19,6 @@ struct PipelineConfig
     // Mix each new pixel with what is already on screen using its alpha, so
     // transparent parts of an image show what is behind them.
     bool alphaBlend = false;
-    // Compare against the depth image and skip pixels behind closer ones.
-    // 2D sprites turn this off and rely on draw order instead.
-    bool depthTest = true;
 };
 
 // A graphics pipeline and its layout, built for Dynamic Rendering.

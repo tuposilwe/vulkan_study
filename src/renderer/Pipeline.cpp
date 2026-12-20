@@ -1,5 +1,5 @@
 // Pipeline bundles every fixed setting the GPU needs to draw: shaders,
-// primitive type, rasterizer, depth test, blending and attachment formats.
+// primitive type, rasterizer, blending and the attachment format.
 // Building one is slow, so it is done once at startup, not per frame.
 #include "renderer/Pipeline.hpp"
 
@@ -66,20 +66,16 @@ Pipeline::Pipeline(vk::Device device, const PipelineConfig &config)
     // new pipeline.
     std::array<vk::DynamicState, 2> dynamicStates{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamicState{{}, dynamicStates};
-    // The depth test lets closer fragments hide fragments behind them, no
-    // matter the draw order. It does not work for transparent pixels: a
-    // see-through pixel would still write depth and hide what is drawn behind
-    // it later. Pipelines that blend usually turn it off and sort instead.
-    vk::PipelineDepthStencilStateCreateInfo depthStencil{};
-    depthStencil.depthTestEnable = config.depthTest;
-    depthStencil.depthWriteEnable = config.depthTest;
-    depthStencil.depthCompareOp = vk::CompareOp::eLess;
+    // There is no depth attachment and no depth test. Sprites are drawn back
+    // to front in FrameData order, so later sprites cover earlier ones. A
+    // depth test would also break transparency: a see-through pixel would
+    // still write depth and hide whatever is drawn behind it afterwards.
     // Dynamic Rendering replaces a traditional render pass and framebuffer.
-    vk::PipelineRenderingCreateInfo rendering{{}, 1, &config.colorFormat, config.depthFormat};
+    vk::PipelineRenderingCreateInfo rendering{{}, 1, &config.colorFormat};
 
     vk::GraphicsPipelineCreateInfo info{
         {}, stages, &vertexInput, &inputAssembly, nullptr, &viewportState,
-        &rasterizer, &multisampling, &depthStencil, &blending, &dynamicState,
+        &rasterizer, &multisampling, nullptr, &blending, &dynamicState,
         layout_, {}, 0};
     info.pNext = &rendering;
     pipeline_ = device_.createGraphicsPipeline({}, info).value;
