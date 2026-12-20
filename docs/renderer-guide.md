@@ -12,6 +12,7 @@ The renderer uses Vulkan 1.3 with these features:
 | Vulkan-Hpp | The C API | C++ types and exceptions instead of raw structs and result codes |
 | vk-bootstrap | Hundreds of lines of setup | Picks a GPU, creates the device and the swapchain |
 | VMA | Manual memory type selection | Allocates GPU memory for buffers and images |
+| Descriptor indexing | One descriptor set and one bind per texture | All textures in one array, so every quad draws in a single instanced call |
 
 ## 1. Class responsibilities
 
@@ -122,13 +123,13 @@ sequenceDiagram
     participant Q as Graphics queue (GPU)
     participant P as Presentation engine
 
-    CPU->>CPU: resolve each quad's texture descriptor
+    CPU->>CPU: build one instance per quad: model matrix and texture index
     CPU->>TL: wait for frameTimelineValues[slot]
     Note over CPU,TL: GPU has finished the last frame that used this slot
     CPU->>SC: acquireNextImageKHR, signal imageAvailable[slot]
     SC-->>CPU: imageIndex
     CPU->>TL: wait for imageTimelineValues[imageIndex] if newer
-    CPU->>CPU: write camera matrix to cameraBuffers[slot]
+    CPU->>CPU: write camera matrix and instances into this slot's buffers
     CPU->>CPU: reset and record commandBuffers[imageIndex]
     CPU->>Q: submit2: wait imageAvailable[slot]
     Note over CPU,Q: signal renderFinished[imageIndex] and timeline value N
@@ -145,12 +146,12 @@ These are easy to mix up.
 |---|---|---|
 | Chosen by | The renderer, round robin 0, 1, 0, 1 | The swapchain, any order |
 | Count | `MAX_FRAMES_IN_FLIGHT` = 2 | Number of swapchain images, often 3 |
-| Indexes | `imageAvailable_`, `cameraBuffers_`, `cameraDescriptorSets_`, `frameTimelineValues_` | `commandBuffers_`, `renderFinished_`, `imageTimelineValues_` |
+| Indexes | `imageAvailable_`, `cameraBuffers_`, `instanceBuffers_`, `frameDescriptorSets_`, `frameTimelineValues_` | `commandBuffers_`, `renderFinished_`, `imageTimelineValues_` |
 | Why | Limits how far the CPU runs ahead | Some objects must follow the image, not the frame |
 
 ### Why the two waits
 
-1. **Wait for the frame slot.** The camera buffer for this slot was read by the GPU two frames ago. Overwriting it before the GPU finished would change an old frame mid-draw.
+1. **Wait for the frame slot.** The camera and instance buffers for this slot were read by the GPU two frames ago. Overwriting it before the GPU finished would change an old frame mid-draw.
 2. **Wait for the image.** The swapchain can hand back an image whose command buffer is still running from an older frame. Re-recording a running command buffer is an error.
 
 ### Why each kind of semaphore
@@ -172,15 +173,11 @@ flowchart TD
     A["begin command buffer"] --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
     B --> D["beginRendering<br/>color: clear to background"]
     D --> E["bind pipeline<br/>alpha blending on"]
-    E --> F["bind set 0: camera for this slot"]
+    E --> F["bind set 0: this slot's camera and instances<br/>bind set 1: the texture array"]
     F --> G["set viewport and scissor to window size"]
     G --> H["bind quad index buffer"]
-    H --> loop{"next quad?"}
-    loop -- yes --> tex{"texture differs<br/>from last quad?"}
-    tex -- yes --> bind["bind set 1: its texture"] --> push
-    tex -- no --> push["push model matrix<br/>widened by the texture's aspect ratio"]
-    push --> draw["drawIndexed 6 indices"] --> loop
-    loop -- no --> I["endRendering"]
+    H --> draw["drawIndexed: 6 indices,<br/>one instance per quad"]
+    draw --> I["endRendering"]
     I --> J["barrier: swapchain image<br/>ColorAttachmentOptimal to PresentSrc"]
     J --> K["end command buffer"]
 ```
@@ -221,7 +218,7 @@ flowchart LR
     bg["clear to background"] --> l0["layer -1 quads"] --> l1["layer 0 quads"] --> l2["layer 1 quads"] --> out["final image"]
 ```
 
-Blending depends on what is already drawn, so order matters: back to front. The game sorts entities by `layer` before building the FrameData, and the renderer draws quads in exactly that order.
+Blending depends on what is already drawn, so order matters: back to front. The game sorts entities by `layer` before building the FrameData, and the renderer writes instances in exactly that order. Vulkan guarantees that the instances of one draw call are blended in instance order, so drawing everything in one call keeps the layering correct.
 
 There is no depth test and no depth image. Sorting already puts sprites in the right order, and a depth test would break transparency: a fully transparent pixel would still write depth and hide anything drawn behind it later.
 
@@ -231,24 +228,55 @@ If you add 3D later, you will need depth again. The usual setup is a depth image
 
 Older Vulkan code creates render pass and framebuffer objects up front. Dynamic Rendering replaces both: `beginRendering` takes the attachments directly. The pipeline still has to know the formats, which it gets from `PipelineRenderingCreateInfo`.
 
-## 6. Shaders, descriptors and push constants
+## 6. Shaders, descriptors and instancing
 
 ```mermaid
 flowchart LR
-    subgraph set0["Set 0: per frame"]
-        b00["binding 0<br/>uniform buffer<br/>CameraUniform.viewProjection"]
+    subgraph set0["Set 0: one per frame slot"]
+        b00["binding 0<br/>uniform buffer<br/>camera viewProjection"]
+        b01["binding 1<br/>storage buffer<br/>Instance array"]
     end
-    subgraph set1["Set 1: per texture"]
-        b10["binding 0<br/>combined image sampler"]
-    end
-    subgraph push["Push constants"]
-        pc["mat4 model<br/>64 bytes"]
+    subgraph set1["Set 1: only one"]
+        b10["binding 0<br/>array of 256 textures<br/>partially bound"]
     end
     b00 --> VS["triangle.vert"]
-    pc --> VS
+    b01 --> VS
     b10 --> FS["triangle.frag"]
-    VS -- "fragUV" --> FS
+    VS -- "fragUV,<br/>flat textureIndex" --> FS
 ```
+
+### How instancing works
+
+`drawIndexed(6, instanceCount, ...)` tells the GPU to draw the same 6 indices `instanceCount` times. The vertex shader runs for every vertex of every instance, and `gl_InstanceIndex` says which instance it is in. The shader uses it to read that quad's entry from the instance buffer.
+
+```mermaid
+flowchart LR
+    draw["drawIndexed(6, N)"] --> i0["instance 0<br/>6 vertices"]
+    draw --> i1["instance 1<br/>6 vertices"]
+    draw --> iN["instance N-1<br/>6 vertices"]
+    i0 --> r0["instances[0]<br/>model, textureIndex"]
+    i1 --> r1["instances[1]"]
+    iN --> rN["instances[N-1]"]
+```
+
+Each instance entry is 80 bytes: a 64-byte model matrix, a 4-byte texture index, and 12 bytes of padding. The std430 layout used by storage buffers rounds the struct size up to a multiple of its largest alignment, 16 bytes. The C++ struct `InstanceData` has the same padding, and a `static_assert` checks its size.
+
+### How the texture array works
+
+Every loaded texture is written into one slot of a 256-entry array. The white fallback is always slot 0. The vertex shader passes the quad's index to the fragment shader as a `flat` value, so it is not blended between corners. The fragment shader samples `textures[nonuniformEXT(index)]`.
+
+Two descriptor indexing features make this possible. Both are core in Vulkan 1.2, and `VulkanContext` checks for them and switches them on:
+
+| Feature | Why it is needed |
+|---|---|
+| `shaderSampledImageArrayNonUniformIndexing` | Neighbouring pixels in one draw can use different indices. Without it, the index must be the same across a whole draw |
+| `descriptorBindingPartiallyBound` | Slots that were never filled are allowed in the array, as long as no quad uses them |
+
+A texture is added to the array right after its upload. The upload waits for the whole GPU queue to go idle, so no in-flight frame is reading the array when it changes.
+
+### Instance buffer size
+
+Each frame slot's instance buffer starts with room for 1024 quads. If a frame needs more, the buffer for that slot is replaced with one twice as large. That is safe because the frame already waited for the last GPU work that used the slot.
 
 The vertex shader has no vertex buffer. It keeps the four corners of a unit quad in an array and picks one with `gl_VertexIndex`. The index buffer `0 1 2 0 2 3` turns four corners into two triangles.
 
@@ -257,22 +285,22 @@ flowchart LR
     idx["index buffer<br/>0,1,2, 0,2,3"] --> vi["gl_VertexIndex"]
     vi --> pos["positions[i]<br/>corner at plus or minus 0.5"]
     vi --> uv["textureCoordinates[i]"]
-    pos --> m["push.model *"]
+    pos --> m["instances[gl_InstanceIndex].model *"]
     m --> c["camera.viewProjection *"]
     c --> gl["gl_Position"]
-    uv --> frag["fragment shader:<br/>texture(sampler, uv)"]
+    uv --> frag["fragment shader:<br/>texture(textures[index], uv)"]
 ```
 
 ### What each descriptor piece is
 
 - **Descriptor set layout.** The shape of a set: "binding 0 is a uniform buffer for the vertex stage". There are two layouts, one per set.
-- **Descriptor pool.** Memory that descriptor sets come from. It is sized for 2 camera sets plus 256 texture sets.
-- **Descriptor set.** An actual filled-in set: "binding 0 is this buffer". There are 2 camera sets, one per slot, and one set per loaded texture.
-- **Pipeline layout.** Lists the set layouts and the push constant range the pipeline expects.
+- **Descriptor pool.** Memory that descriptor sets come from. It is sized for 2 frame sets plus 1 texture-array set with 256 entries.
+- **Descriptor set.** An actual filled-in set: "binding 0 is this buffer". There are 2 frame sets, one per slot, and 1 texture-array set.
+- **Pipeline layout.** Lists the set layouts the pipeline expects. There are no push constants.
 
 ### Why textures are in their own set
 
-If the camera and texture shared a set, every combination of frame slot and texture would need its own set. With separate sets, set 0 changes once per frame and set 1 changes only when the texture changes. Binding set 1 leaves set 0 in place.
+Set 0 is per frame slot, because its buffers are rewritten every frame. The texture array is shared by every frame and only changes when a new texture loads. Keeping it in a separate set means there is one copy of it instead of one per slot.
 
 ## 7. Memory: `Buffer` and `Texture`
 
@@ -280,7 +308,7 @@ If the camera and texture shared a set, every combination of frame slot and text
 flowchart TD
     subgraph host["Host-visible buffer (hostVisible = true)"]
         h1["VMA_MEMORY_USAGE_AUTO<br/>+ sequential write + mapped"] --> h2["CPU writes with write()"]
-        h2 --> h3["used for camera buffers<br/>and staging buffers"]
+        h2 --> h3["used for camera, instance<br/>and staging buffers"]
     end
     subgraph dev["Device-local buffer (hostVisible = false)"]
         d1["VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE"] --> d2["filled by a GPU copy<br/>from a staging buffer"]
@@ -319,7 +347,7 @@ When the validation layer prints an error, ask which step it belongs to:
 2. Was the object destroyed while the GPU still used it? Check the waits in `drawFrame` and the destruction order.
 3. Is the image in the layout the command expects? Check the barriers in `recordCommandBuffer`.
 4. Does the shader's `set` and `binding` match the descriptor set layouts in `createDescriptors`?
-5. Does the push constant struct in C++ match the shader's block, size and stage?
+5. Does `InstanceData` in C++ match the shader's `Instance` struct, including padding?
 6. Was a per-image object indexed by frame slot, or the other way round?
 7. Did a resize change the image count without rebuilding the per-image objects?
 

@@ -118,7 +118,7 @@ sequenceDiagram
     Ren->>Ctx: instance, surface, GPU, device, allocator
     Ren->>Sc: swapchain, image views
     Ren->>Ren: command pool, quad index buffer
-    Ren->>Ren: descriptor layouts, pool, camera buffers
+    Ren->>Ren: descriptor layouts, pool, camera and instance buffers
     Ren->>Ren: 1x1 white fallback texture
     Ren->>Ren: pipeline from compiled shaders
     Ren->>Ren: semaphores, per-image command buffers
@@ -183,19 +183,20 @@ flowchart LR
         VP["viewProjection matrix"]
     end
     subgraph ren["Renderer (CPU, Vulkan calls)"]
-        TC["texture cache<br/>name to descriptor set"]
+        TC["texture cache<br/>name to texture array index"]
         UBO["camera uniform buffer<br/>one per frame slot"]
-        PC["push constant<br/>model matrix"]
+        PC["instance buffer, one per frame slot<br/>model matrix + texture index per quad"]
     end
     subgraph gpu["GPU shaders"]
-        VS["vertex shader<br/>viewProjection * model * corner"]
-        FS["fragment shader<br/>sample texture at UV"]
+        VS["vertex shader<br/>reads instances[gl_InstanceIndex]<br/>viewProjection * model * corner"]
+        FS["fragment shader<br/>textures[index] at UV"]
     end
 
     E --> T --> Q
     Cam --> VP
     Q -- "texture name" --> TC
     Q -- "model" --> PC
+    TC -- "index" --> PC
     VP --> UBO
     UBO --> VS
     PC --> VS
@@ -216,11 +217,17 @@ So at zoom 1 the screen always shows 2 world units vertically, and the visible w
 
 ### Why three different ways to send data to the GPU?
 
+All quads are drawn with **one draw call**. The GPU draws the same unit quad many times, called instancing, and each copy looks up its own data by its instance number.
+
 | Data | How it is sent | Why this way |
 |---|---|---|
-| Camera matrix | Uniform buffer, set 0 | Same for every object in a frame, so it is written once per frame |
-| Model matrix | Push constant | Different for every object and only 64 bytes; push constants are the fastest way to send small per-draw data |
-| Texture | Descriptor set, set 1 | Images cannot be pushed; they must be bound through a descriptor. Each texture has its own set, created once when it is loaded |
+| Camera matrix | Uniform buffer, set 0 binding 0 | Same for every quad in a frame, so it is written once per frame |
+| Model matrix and texture index | Storage buffer, set 0 binding 1, one entry per quad | Different for every quad. A storage buffer can hold thousands of entries, and the shader indexes it with `gl_InstanceIndex` |
+| Textures | One array of up to 256 textures, set 1 | Images must be bound through a descriptor. Putting all of them in one array means nothing is rebound between quads; each quad just carries its index |
+
+### Why one draw call matters
+
+Every draw call costs CPU time to record and GPU time to start. With one call per quad, 10,000 bullets would be 10,000 calls. With instancing it is one call no matter how many quads there are, and the per-quad cost is just 80 bytes written to a buffer.
 
 ## 6. Inside one frame
 
@@ -231,8 +238,8 @@ flowchart TD
     A["Resolve textures<br/>load any new ones from disk"] --> B["Wait until this frame slot's<br/>previous GPU work finished"]
     B --> C["Acquire a swapchain image"]
     C --> D["Wait if that image is<br/>still in use by older work"]
-    D --> E["Write camera matrix into<br/>this slot's uniform buffer"]
-    E --> F["Record commands:<br/>barriers, begin rendering,<br/>one draw per quad, end"]
+    D --> E["Write camera matrix and<br/>all instances into this slot's buffers"]
+    E --> F["Record commands:<br/>barriers, begin rendering,<br/>one instanced draw, end"]
     F --> G["Submit to the GPU queue"]
     G --> H["Present the image"]
     H --> I["Move to the next frame slot"]
@@ -240,20 +247,20 @@ flowchart TD
 
 ### Why "frame slots"?
 
-The CPU prepares frame N+1 while the GPU is still drawing frame N. That overlap is what makes rendering fast. But it means two frames are in flight at once, so anything the CPU writes each frame, like the camera buffer, needs two copies. `MAX_FRAMES_IN_FLIGHT = 2` sets how many copies exist and how far ahead the CPU may run.
+The CPU prepares frame N+1 while the GPU is still drawing frame N. That overlap is what makes rendering fast. But it means two frames are in flight at once, so anything the CPU writes each frame, like the camera and instance buffers, needs two copies. `MAX_FRAMES_IN_FLIGHT = 2` sets how many copies exist and how far ahead the CPU may run.
 
 ## 7. Texture loading
 
 ```mermaid
 flowchart TD
-    req["textureDescriptor(name)"] --> found{"Already in<br/>the cache?"}
-    found -- yes --> ret["return its descriptor set"]
+    req["textureSlot(name)"] --> found{"Already in<br/>the cache?"}
+    found -- yes --> ret["return its array index<br/>and aspect ratio"]
     found -- no --> full{"256 textures<br/>already loaded?"}
     full -- yes --> white1["warn, use white texture"]
     full -- no --> load["Texture(context, assets/name)"]
     load --> ok{"File loaded?"}
     ok -- no --> white2["warn once, use white texture"]
-    ok -- yes --> ds["allocate a descriptor set<br/>pointing at the new texture"]
+    ok -- yes --> ds["write it into the next free<br/>slot of the texture array"]
     white1 --> store["store in cache"]
     white2 --> store
     ds --> store
@@ -324,7 +331,7 @@ flowchart TD
     B --> C["~Renderer body:<br/>wait idle, destroy semaphores,<br/>descriptor pool and layouts, command pool"]
     C --> D["~Pipeline"]
     D --> E["~Texture for each cached texture"]
-    E --> F["~Buffer: quad index buffer,<br/>camera buffers"]
+    E --> F["~Buffer: quad index buffer,<br/>camera and instance buffers"]
     F --> G["~Swapchain: image views,<br/>swapchain"]
     G --> H["~VulkanContext: upload pool,<br/>allocator, device, surface, instance"]
     H --> I["~Input"]

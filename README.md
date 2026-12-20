@@ -41,7 +41,7 @@ In VS Code, the default build task runs the build, and the "Run VulkanEngine" ta
 Expected startup output resembles:
 
     GPU: Quadro K620
-    Dynamic rendering, Synchronization 2 and timeline semaphores enabled
+    Dynamic rendering, Synchronization 2, timeline semaphores and descriptor indexing enabled
     Swapchain: 1280x720
 
 Controls: the left and right arrow keys rotate the quad, and Escape quits.

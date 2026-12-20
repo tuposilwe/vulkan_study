@@ -45,8 +45,26 @@ VulkanContext::VulkanContext(const Window &window)
     synchronization2.synchronization2 = VK_TRUE;
     VkPhysicalDeviceTimelineSemaphoreFeatures timelineFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
     timelineFeatures.timelineSemaphore = VK_TRUE;
+    // Descriptor indexing lets one draw call sample from an array of
+    // textures with a different index per quad. Partially bound means array
+    // entries that were never filled are allowed, as long as they are not
+    // used. Both are part of Vulkan 1.2 but must be switched on.
+    VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+    descriptorIndexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    descriptorIndexing.descriptorBindingPartiallyBound = VK_TRUE;
     dynamicRendering.pNext = &synchronization2;
     synchronization2.pNext = &timelineFeatures;
+    timelineFeatures.pNext = &descriptorIndexing;
+
+    // Check support first, so an older GPU gets a clear message instead of
+    // a generic device creation failure.
+    VkPhysicalDeviceDescriptorIndexingFeatures supportedIndexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    supported.pNext = &supportedIndexing;
+    vkGetPhysicalDeviceFeatures2(physicalDeviceResult.value().physical_device, &supported);
+    if (!supportedIndexing.shaderSampledImageArrayNonUniformIndexing ||
+        !supportedIndexing.descriptorBindingPartiallyBound)
+        throw std::runtime_error("This GPU does not support descriptor indexing, which the renderer needs");
 
     vkb::DeviceBuilder deviceBuilder{physicalDeviceResult.value()};
     deviceBuilder.add_pNext(&dynamicRendering);
@@ -74,7 +92,7 @@ VulkanContext::VulkanContext(const Window &window)
         vk::CommandPoolCreateFlagBits::eTransient, graphicsQueueFamily_});
 
     std::cout << "GPU: " << physicalDeviceResult.value().properties.deviceName << "\n"
-              << "Dynamic rendering, Synchronization 2 and timeline semaphores enabled\n";
+              << "Dynamic rendering, Synchronization 2, timeline semaphores and descriptor indexing enabled\n";
 }
 
 // Destroys objects in the reverse of creation order. Every buffer, image

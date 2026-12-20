@@ -1,59 +1,67 @@
 #version 450
 
-layout(location = 0) out vec3 fragColor;
-layout(location = 1) out vec2 fragUV;
+// Draws textured quads with instancing. One draw call draws every quad: the
+// GPU runs this shader 6 times per quad (two triangles) for N quads, and
+// gl_InstanceIndex says which quad the current vertex belongs to.
 
-// The camera matrix is shared by every object drawn this frame. The CPU
-// writes it into a uniform buffer once per frame.
+layout(location = 0) out vec2 fragUV;
+// "flat" means the value is not interpolated across the triangle. Every pixel
+// of a quad gets exactly its quad's texture index.
+layout(location = 1) flat out uint fragTextureIndex;
+
+// The camera matrix is shared by every quad drawn this frame. The CPU writes
+// it into a uniform buffer once per frame.
 layout(set = 0, binding = 0) uniform CameraUniform
 {
     mat4 viewProjection;
 } camera;
 
-// The model matrix places one quad in the world. It changes for every draw,
-// so it is sent as a push constant instead of a uniform buffer.
-layout(push_constant) uniform PushConstants
+// Per-quad data. Must match InstanceData in src/renderer/Renderer.cpp:
+// std430 rounds the struct up to 80 bytes, a multiple of the mat4's 16-byte
+// alignment, so three padding values follow the index.
+struct Instance
 {
-    mat4 model;
-} push;
+    mat4 model;          // position, rotation, scale and image proportions
+    uint textureIndex;   // which entry of the texture array to sample
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
 
-// The quad has four unique corners in normalized device coordinates.
-// x and y range from -1.0 to 1.0, so this creates a quad centered on the screen.
+// A storage buffer can be large and is indexed freely, unlike push
+// constants. The CPU fills one entry per quad every frame.
+layout(std430, set = 0, binding = 1) readonly buffer InstanceBuffer
+{
+    Instance instances[];
+};
+
+// The four corners of a unit quad, centered on the origin.
 vec2 positions[4] = vec2[](
-    vec2(-0.5, -0.5), // vertex 0: bottom-left
-    vec2( 0.5, -0.5), // vertex 1: bottom-right
-    vec2( 0.5,  0.5), // vertex 2: top-right
-    vec2(-0.5,  0.5)  // vertex 3: top-left
+    vec2(-0.5, -0.5), // corner 0
+    vec2( 0.5, -0.5), // corner 1
+    vec2( 0.5,  0.5), // corner 2
+    vec2(-0.5,  0.5)  // corner 3
 );
 
 // Texture coordinates map the full image onto the quad.
 vec2 textureCoordinates[4] = vec2[](
-    vec2(0.0, 0.0), // bottom-left
-    vec2(1.0, 0.0), // bottom-right
-    vec2(1.0, 1.0), // top-right
-    vec2(0.0, 1.0)  // top-left
-);
-
-// Each position has a matching color at the same array index.
-// The fragment shader smoothly interpolates these colors across the quad.
-vec3 colors[4] = vec3[](
-    vec3(1.0, 0.0, 0.0), // vertex 0: red
-    vec3(0.0, 1.0, 0.0), // vertex 1: green
-    vec3(0.0, 0.0, 1.0), // vertex 2: blue
-    vec3(1.0, 1.0, 0.0)  // vertex 3: yellow
+    vec2(0.0, 0.0),
+    vec2(1.0, 0.0),
+    vec2(1.0, 1.0),
+    vec2(0.0, 1.0)
 );
 
 void main()
 {
-    // gl_VertexIndex is supplied by Vulkan. With indexed drawing, it is the
-    // current value from the index buffer: 0, 1, 2, 0, 2, 3.
-    // The model matrix moves, rotates and scales the quad. The camera
-    // matrix then maps world positions to the screen. The vec2 position is
-    // expanded to (x, y, z, w) first.
-    gl_Position = camera.viewProjection * push.model *
+    // gl_VertexIndex comes from the index buffer: 0, 1, 2, 0, 2, 3.
+    // gl_InstanceIndex counts quads: 0, 1, 2, ... up to the instance count.
+    Instance instance = instances[gl_InstanceIndex];
+
+    // The model matrix places this quad in the world, then the camera
+    // matrix maps world positions to the screen.
+    gl_Position = camera.viewProjection * instance.model *
         vec4(positions[gl_VertexIndex], 0.0, 1.0);
 
-    // Pass the selected vertex color to the fragment shader.
-    fragColor = colors[gl_VertexIndex];
     fragUV = textureCoordinates[gl_VertexIndex];
+    fragTextureIndex = instance.textureIndex;
 }

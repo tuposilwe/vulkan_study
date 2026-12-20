@@ -6,6 +6,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -15,12 +16,6 @@ namespace
 struct CameraUniform
 {
     glm::mat4 viewProjection;
-};
-
-// Matches the PushConstants block in shaders/triangle.vert.
-struct QuadPushConstants
-{
-    glm::mat4 model;
 };
 
 void imageBarrier(vk::CommandBuffer cmd, vk::Image image, vk::ImageAspectFlags aspect,
@@ -49,7 +44,8 @@ Renderer::Renderer(const Window &window)
         vk::CommandPoolCreateFlagBits::eResetCommandBuffer, context_.graphicsQueueFamily()});
 
     // The quad has four corners. The index buffer reuses them to form two
-    // triangles without duplicating any vertex positions.
+    // triangles without duplicating any vertex positions. Every instance
+    // uses the same six indices.
     constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
     quadIndexBuffer_ = Buffer::createDeviceLocal(context_, indices.data(), sizeof(indices),
                                                  vk::BufferUsageFlagBits::eIndexBuffer);
@@ -57,10 +53,11 @@ Renderer::Renderer(const Window &window)
     createDescriptors();
 
     // A 1x1 white texture for quads without a texture, or whose file failed
-    // to load. It is stored under the empty name.
+    // to load. It is stored under the empty name, always at array index 0.
     const uint32_t whitePixel = 0xFFFFFFFF;
     TextureSlot white{std::make_unique<Texture>(context_, &whitePixel, 1, 1)};
-    white.descriptorSet = createTextureDescriptor(*white.texture);
+    white.arrayIndex = nextTextureIndex_++;
+    writeTextureDescriptor(white.arrayIndex, *white.texture);
     textures_.emplace("", std::move(white));
 
     createPipeline();
@@ -81,7 +78,7 @@ Renderer::~Renderer()
     device.destroySemaphore(timelineSemaphore_);
     device.destroyDescriptorPool(descriptorPool_);
     device.destroyDescriptorSetLayout(textureSetLayout_);
-    device.destroyDescriptorSetLayout(cameraSetLayout_);
+    device.destroyDescriptorSetLayout(frameSetLayout_);
     device.destroyCommandPool(commandPool_);
     // Buffers, textures, pipeline, swapchain and context clean up in their
     // own destructors after this body runs.
@@ -91,51 +88,87 @@ void Renderer::createDescriptors()
 {
     vk::Device device = context_.device();
 
-    // Set 0, binding 0: camera matrix for the vertex shader.
-    vk::DescriptorSetLayoutBinding cameraBinding{
-        0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex};
-    cameraSetLayout_ = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{{}, cameraBinding});
+    // Set 0, one per frame slot. Binding 0 is the camera matrix. Binding 1 is
+    // the instance buffer: one model matrix and texture index per quad.
+    std::array<vk::DescriptorSetLayoutBinding, 2> frameBindings{
+        vk::DescriptorSetLayoutBinding{
+            0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex},
+        vk::DescriptorSetLayoutBinding{
+            1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex}};
+    frameSetLayout_ = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{{}, frameBindings});
 
-    // Set 1, binding 0: texture and sampler for the fragment shader. Each
-    // texture gets its own set, and the right one is bound before each draw.
+    // Set 1, only one for the whole program. Binding 0 is an array of
+    // MAX_TEXTURES textures. "Partially bound" allows entries that were never
+    // written, so textures can be added one at a time as they load.
     vk::DescriptorSetLayoutBinding textureBinding{
-        0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment};
-    textureSetLayout_ = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{{}, textureBinding});
+        0, vk::DescriptorType::eCombinedImageSampler, MAX_TEXTURES, vk::ShaderStageFlagBits::eFragment};
+    vk::DescriptorBindingFlags textureBindingFlags = vk::DescriptorBindingFlagBits::ePartiallyBound;
+    vk::DescriptorSetLayoutBindingFlagsCreateInfo textureFlagsInfo{textureBindingFlags};
+    vk::DescriptorSetLayoutCreateInfo textureLayoutInfo{{}, textureBinding};
+    textureLayoutInfo.pNext = &textureFlagsInfo;
+    textureSetLayout_ = device.createDescriptorSetLayout(textureLayoutInfo);
 
-    std::array<vk::DescriptorPoolSize, 2> poolSizes{
+    std::array<vk::DescriptorPoolSize, 3> poolSizes{
         vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, MAX_FRAMES_IN_FLIGHT},
+        vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, MAX_FRAMES_IN_FLIGHT},
         vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, MAX_TEXTURES}};
     descriptorPool_ = device.createDescriptorPool(
-        vk::DescriptorPoolCreateInfo{{}, MAX_FRAMES_IN_FLIGHT + MAX_TEXTURES, poolSizes});
+        vk::DescriptorPoolCreateInfo{{}, MAX_FRAMES_IN_FLIGHT + 1, poolSizes});
 
-    // Each frame slot has its own camera buffer, so the CPU can update one
-    // while the GPU still reads the other.
+    textureDescriptorSet_ = device.allocateDescriptorSets(
+        vk::DescriptorSetAllocateInfo{descriptorPool_, textureSetLayout_})[0];
+
+    // Each frame slot has its own camera and instance buffers, so the CPU
+    // can fill one slot's buffers while the GPU still reads the other's.
     std::array<vk::DescriptorSetLayout, MAX_FRAMES_IN_FLIGHT> layouts;
-    layouts.fill(cameraSetLayout_);
+    layouts.fill(frameSetLayout_);
     auto sets = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo{descriptorPool_, layouts});
 
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
     {
-        cameraDescriptorSets_[i] = sets[i];
+        frameDescriptorSets_[i] = sets[i];
         cameraBuffers_[i] = Buffer(context_.allocator(), sizeof(CameraUniform),
                                    vk::BufferUsageFlagBits::eUniformBuffer, true);
-
-        vk::DescriptorBufferInfo bufferInfo{cameraBuffers_[i].handle(), 0, sizeof(CameraUniform)};
-        vk::WriteDescriptorSet write{sets[i], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &bufferInfo};
+        vk::DescriptorBufferInfo cameraInfo{cameraBuffers_[i].handle(), 0, sizeof(CameraUniform)};
+        vk::WriteDescriptorSet write{sets[i], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &cameraInfo};
         device.updateDescriptorSets(write, {});
+
+        ensureInstanceCapacity(i, INITIAL_INSTANCE_CAPACITY);
     }
 }
 
-vk::DescriptorSet Renderer::createTextureDescriptor(const Texture &texture)
+void Renderer::ensureInstanceCapacity(uint32_t slot, uint32_t count)
 {
-    vk::Device device = context_.device();
-    vk::DescriptorSet set = device.allocateDescriptorSets(
-        vk::DescriptorSetAllocateInfo{descriptorPool_, textureSetLayout_})[0];
+    if (count <= instanceCapacity_[slot])
+        return;
+
+    // Grow by doubling so a slowly growing scene reallocates rarely. The old
+    // buffer is safe to free: drawFrame only calls this after waiting for the
+    // last GPU work that used this frame slot.
+    uint32_t capacity = std::max(instanceCapacity_[slot], INITIAL_INSTANCE_CAPACITY);
+    while (capacity < count)
+        capacity *= 2;
+
+    vk::DeviceSize size = sizeof(InstanceData) * capacity;
+    instanceBuffers_[slot] = Buffer(context_.allocator(), size, vk::BufferUsageFlagBits::eStorageBuffer, true);
+    instanceCapacity_[slot] = capacity;
+
+    // Point this slot's descriptor set at the new buffer.
+    vk::DescriptorBufferInfo instanceInfo{instanceBuffers_[slot].handle(), 0, size};
+    vk::WriteDescriptorSet write{frameDescriptorSets_[slot], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &instanceInfo};
+    context_.device().updateDescriptorSets(write, {});
+}
+
+void Renderer::writeTextureDescriptor(uint32_t arrayIndex, const Texture &texture)
+{
+    // Fill one entry of the texture array. This is only called right after a
+    // texture upload, and VulkanContext::immediateSubmit waits for the whole
+    // queue to go idle, so no submitted frame is still using this set.
     vk::DescriptorImageInfo imageInfo{
         texture.sampler(), texture.imageView(), vk::ImageLayout::eShaderReadOnlyOptimal};
-    vk::WriteDescriptorSet write{set, 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &imageInfo};
-    device.updateDescriptorSets(write, {});
-    return set;
+    vk::WriteDescriptorSet write{textureDescriptorSet_, 0, arrayIndex, 1,
+                                 vk::DescriptorType::eCombinedImageSampler, &imageInfo};
+    context_.device().updateDescriptorSets(write, {});
 }
 
 const Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
@@ -144,20 +177,20 @@ const Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
     if (found != textures_.end())
         return found->second;
 
-    // Failed or over-limit entries fall back to the white texture, which is
-    // square, so their aspect ratio stays 1.
+    // Failed or over-limit entries use array index 0, the white texture,
+    // which is square, so their aspect ratio stays 1.
     TextureSlot slot{};
-    if (textures_.size() >= MAX_TEXTURES)
+    if (nextTextureIndex_ >= MAX_TEXTURES)
     {
         std::cerr << "Texture limit of " << MAX_TEXTURES << " reached, drawing \"" << name << "\" white\n";
-        slot.descriptorSet = textures_.at("").descriptorSet;
     }
     else
     {
         try
         {
             slot.texture = std::make_unique<Texture>(context_, FileSystem::assetPath(name));
-            slot.descriptorSet = createTextureDescriptor(*slot.texture);
+            slot.arrayIndex = nextTextureIndex_++;
+            writeTextureDescriptor(slot.arrayIndex, *slot.texture);
             slot.aspectRatio = static_cast<float>(slot.texture->width()) /
                                static_cast<float>(slot.texture->height());
         }
@@ -166,8 +199,7 @@ const Renderer::TextureSlot &Renderer::textureSlot(const std::string &name)
             // A missing image should not crash the game. Warn once and
             // remember the failure so the file is not retried every frame.
             std::cerr << e.what() << ", drawing it white\n";
-            slot.texture.reset();
-            slot.descriptorSet = textures_.at("").descriptorSet;
+            slot = TextureSlot{};
         }
     }
     // References to unordered_map elements stay valid when the map grows,
@@ -186,11 +218,10 @@ void Renderer::createPipeline()
     config.vertexShader = FileSystem::shaderPath("triangle.vert.spv");
     config.fragmentShader = FileSystem::shaderPath("triangle.frag.spv");
     config.colorFormat = swapchain_.colorFormat();
-    config.descriptorSetLayouts = {cameraSetLayout_, textureSetLayout_};
-    config.pushConstantSize = sizeof(QuadPushConstants);
-    config.pushConstantStages = vk::ShaderStageFlagBits::eVertex;
+    config.descriptorSetLayouts = {frameSetLayout_, textureSetLayout_};
     // Quads are 2D sprites that may have transparent pixels. They blend with
     // what is behind them and are drawn back to front in FrameData order.
+    // Instances are drawn in instance order, so the order is kept.
     config.alphaBlend = true;
     pipeline_ = std::make_unique<Pipeline>(context_.device(), config);
 }
@@ -259,17 +290,29 @@ void Renderer::drawFrame(const FrameData &frame)
     if (swapchainOutOfDate_)
         onResize();
 
-    // Step 1: look up every texture first. A texture used for the first time is
+    // Step 1: turn every quad into an instance: its final model matrix and
+    // its index in the texture array. A texture used for the first time is
     // loaded here, before this frame's GPU work starts.
-    std::vector<const TextureSlot *> quadTextures;
-    quadTextures.reserve(frame.quads.size());
+    instances_.clear();
+    instances_.reserve(frame.quads.size());
     for (const QuadDraw &quad : frame.quads)
-        quadTextures.push_back(&textureSlot(quad.texture));
+    {
+        const TextureSlot &texture = textureSlot(quad.texture);
+        InstanceData instance{};
+        // The shader's quad is a unit square. Widen or narrow it to the
+        // image's proportions so pictures are not squashed. This scale is
+        // applied first, in the quad's own space, so rotation and the
+        // entity's scale act on the correctly shaped sprite.
+        instance.model = glm::scale(quad.model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
+        instance.textureIndex = texture.arrayIndex;
+        instances_.push_back(instance);
+    }
+    uint32_t instanceCount = static_cast<uint32_t>(instances_.size());
 
     vk::Device device = context_.device();
 
     // Step 2: wait until the GPU finished the last frame that used this
-    // frame slot, so its camera buffer and acquire semaphore are free again.
+    // frame slot, so its buffers and acquire semaphore are free again.
     if (frameTimelineValues_[currentFrame_] != 0)
     {
         if (device.waitSemaphores(vk::SemaphoreWaitInfo{{}, timelineSemaphore_, frameTimelineValues_[currentFrame_]}, UINT64_MAX) != vk::Result::eSuccess)
@@ -299,15 +342,20 @@ void Renderer::drawFrame(const FrameData &frame)
             throw std::runtime_error("Failed to wait for swapchain image timeline value");
     }
 
-    // Step 5: the GPU has finished with this frame slot, so its camera
-    // buffer can be overwritten.
+    // Step 5: the GPU has finished with this frame slot, so its camera and
+    // instance buffers can be overwritten.
     CameraUniform camera{frame.viewProjection};
     cameraBuffers_[currentFrame_].write(&camera, sizeof(camera));
+    if (instanceCount > 0)
+    {
+        ensureInstanceCapacity(currentFrame_, instanceCount);
+        instanceBuffers_[currentFrame_].write(instances_.data(), sizeof(InstanceData) * instanceCount);
+    }
 
     // Step 6: record this frame's commands into the image's command buffer.
     vk::CommandBuffer cmd = commandBuffers_[imageIndex];
     cmd.reset();
-    recordCommandBuffer(cmd, imageIndex, frame, quadTextures);
+    recordCommandBuffer(cmd, imageIndex, frame, instanceCount);
 
     // Step 7: submit. The GPU waits for imageAvailable before writing color,
     // then signals renderFinished for presentation and the next timeline
@@ -342,7 +390,7 @@ void Renderer::drawFrame(const FrameData &frame)
 }
 
 void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                                   const std::vector<const TextureSlot *> &quadTextures)
+                                   uint32_t instanceCount)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -368,34 +416,22 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
 
     vk::Extent2D extent = swapchain_.extent();
     cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color});
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline_->handle());
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_->layout(), 0, cameraDescriptorSets_[currentFrame_], {});
-    cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1});
-    cmd.setScissor(0, vk::Rect2D{{0, 0}, extent});
-    cmd.bindIndexBuffer(quadIndexBuffer_.handle(), 0, vk::IndexType::eUint32);
 
-    // Each quad gets its own model matrix through a push constant, then the
-    // same six indices draw it as two triangles.
-    vk::DescriptorSet boundTexture{};
-    for (size_t i = 0; i < frame.quads.size(); ++i)
+    if (instanceCount > 0)
     {
-        const TextureSlot &texture = *quadTextures[i];
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline_->handle());
+        // Set 0: this slot's camera and instances. Set 1: every texture.
+        std::array<vk::DescriptorSet, 2> sets{frameDescriptorSets_[currentFrame_], textureDescriptorSet_};
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_->layout(), 0, sets, {});
+        cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, extent});
+        cmd.bindIndexBuffer(quadIndexBuffer_.handle(), 0, vk::IndexType::eUint32);
 
-        // Rebind set 1 only when the texture changes between quads.
-        if (texture.descriptorSet != boundTexture)
-        {
-            boundTexture = texture.descriptorSet;
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_->layout(), 1, boundTexture, {});
-        }
-
-        // The shader's quad is a unit square. Widen or narrow it to the
-        // image's proportions so pictures are not squashed. This scale is
-        // applied first, in the quad's own space, so rotation and the
-        // entity's scale act on the correctly shaped sprite.
-        glm::mat4 model = glm::scale(frame.quads[i].model, glm::vec3(texture.aspectRatio, 1.0f, 1.0f));
-        QuadPushConstants push{model};
-        cmd.pushConstants<QuadPushConstants>(pipeline_->layout(), vk::ShaderStageFlagBits::eVertex, 0, push);
-        cmd.drawIndexed(6, 1, 0, 0, 0);
+        // One draw call for every quad: 6 indices per quad, instanceCount
+        // quads. The vertex shader reads instances[gl_InstanceIndex], and
+        // instances are processed in order, so later quads still blend on
+        // top of earlier ones.
+        cmd.drawIndexed(6, instanceCount, 0, 0, 0);
     }
     cmd.endRendering();
 

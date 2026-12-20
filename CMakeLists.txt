@@ -87,6 +87,8 @@ target_link_libraries(VulkanEngine PRIVATE
 
 # ---------------------------------------------------------------------------
 # Shaders: every file listed here is compiled to bin/shaders/<name>.spv.
+# The Vulkan 1.3 target lets shaders use descriptor indexing without
+# extra SPIR-V extensions.
 # ---------------------------------------------------------------------------
 set(SHADER_OUTPUT_DIR "${RUNTIME_DIR}/shaders")
 set(SHADER_SOURCES
@@ -101,7 +103,7 @@ foreach(shader ${SHADER_SOURCES})
     add_custom_command(
         OUTPUT "${spirv}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUTPUT_DIR}"
-        COMMAND ${GLSLC_EXECUTABLE} "${shader}" -o "${spirv}"
+        COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.3 "${shader}" -o "${spirv}"
         DEPENDS "${shader}"
         COMMENT "Compiling shader ${shader_name}"
     )
