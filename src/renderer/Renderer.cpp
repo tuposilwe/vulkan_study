@@ -8,8 +8,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace
 {
@@ -93,11 +96,13 @@ Renderer::Renderer(const Window &window)
     createPipelines();
     createSyncObjects();
     createPerImageResources();
+    createRecordingPools();
 
     auto extent = swapchain_.extent();
     std::cout << "Swapchain: " << extent.width << "x" << extent.height << "\n"
               << "Texture array: " << maxTextures_ << " slots\n"
-              << "MSAA: " << static_cast<uint32_t>(swapchain_.samples()) << "x\n";
+              << "MSAA: " << static_cast<uint32_t>(swapchain_.samples()) << "x\n"
+              << "Recording threads: " << recordingThreads_.threadCount() << "\n";
 }
 
 Renderer::~Renderer()
@@ -119,6 +124,9 @@ Renderer::~Renderer()
     for (vk::Sampler sampler : samplers_)
         device.destroySampler(sampler);
     device.destroyCommandPool(commandPool_);
+    for (const std::vector<vk::CommandPool> &pools : recordingPools_)
+        for (vk::CommandPool pool : pools)
+            device.destroyCommandPool(pool);
     // Buffers, textures, pipeline, swapchain and context clean up in their
     // own destructors after this body runs.
 }
@@ -781,9 +789,13 @@ void Renderer::drawFrame(const FrameData &frame)
     if (!pendingUploads_.empty() && context_.hasTransferQueue())
         transferCommands = submitTransferUploads();
 
+    // The draws are recorded first, on the recording threads, into
+    // secondary command buffers. The main thread waits for them, then
+    // records the primary command buffer, which executes them.
+    std::vector<vk::CommandBuffer> secondaries = recordDrawJobs(planDrawJobs(spriteCount, textCount));
     vk::CommandBuffer cmd = commandBuffers_[imageIndex];
     cmd.reset();
-    recordCommandBuffer(cmd, imageIndex, frame, spriteCount, textCount);
+    recordCommandBuffer(cmd, imageIndex, frame, secondaries);
 
     // Step 7: submit. The GPU waits for imageAvailable before writing color,
     // then signals renderFinished for presentation and the next timeline
@@ -833,8 +845,148 @@ void Renderer::drawFrame(const FrameData &frame)
     }
 }
 
+uint32_t Renderer::recordingThreadCount()
+{
+    if (const char *value = std::getenv("VULKAN_STUDY_RECORDING_THREADS"))
+    {
+        int wanted = std::atoi(value);
+        if (wanted > 0)
+            return std::min(static_cast<uint32_t>(wanted), MAX_RECORDING_THREADS);
+    }
+    // hardware_concurrency is 0 when the system cannot tell.
+    uint32_t cores = std::thread::hardware_concurrency();
+    return std::clamp(cores, 1u, MAX_RECORDING_THREADS);
+}
+
+void Renderer::createRecordingPools()
+{
+    vk::Device device = context_.device();
+    for (uint32_t slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot)
+        for (uint32_t thread = 0; thread < recordingThreads_.threadCount(); ++thread)
+        {
+            // Transient: the command buffers are recorded once, used for one
+            // frame, and thrown away together by resetting the whole pool.
+            vk::CommandPool pool = device.createCommandPool(
+                vk::CommandPoolCreateInfo{vk::CommandPoolCreateFlagBits::eTransient, context_.graphicsQueueFamily()});
+            // Secondary: it cannot be submitted to a queue on its own, only
+            // executed from a primary command buffer.
+            vk::CommandBuffer buffer = device.allocateCommandBuffers(
+                vk::CommandBufferAllocateInfo{pool, vk::CommandBufferLevel::eSecondary, 1}).front();
+            std::string where = ", thread " + std::to_string(thread) + ", slot " + std::to_string(slot);
+            DebugUtils::setName(device, pool, "Recording pool" + where);
+            DebugUtils::setName(device, buffer, "Draw commands" + where);
+            recordingPools_[slot].push_back(pool);
+            secondaryBuffers_[slot].push_back(buffer);
+        }
+}
+
+std::vector<std::vector<Renderer::DrawRange>> Renderer::planDrawJobs(uint32_t spriteCount, uint32_t textCount) const
+{
+    const std::array<float, 4> spriteColor{0.3f, 0.9f, 0.4f, 1.0f};
+    const std::array<float, 4> textColor{0.9f, 0.8f, 0.3f, 1.0f};
+    std::vector<std::vector<DrawRange>> jobs;
+    uint32_t threads = recordingThreads_.threadCount();
+
+    // Sprites are split into equal chunks, one per thread, but only when
+    // each chunk has MIN_SPRITES_PER_THREAD or more. A thread is kept for
+    // the text if there is more than one.
+    if (spriteCount > 0)
+    {
+        uint32_t spriteThreads = threads - (textCount > 0 && threads > 1 ? 1 : 0);
+        uint32_t chunks = std::clamp(spriteCount / MIN_SPRITES_PER_THREAD, 1u, spriteThreads);
+        uint32_t first = 0;
+        for (uint32_t i = 0; i < chunks; ++i)
+        {
+            // The remainder goes to the first chunks, one each.
+            uint32_t count = spriteCount / chunks + (i < spriteCount % chunks ? 1 : 0);
+            std::string label = "Sprites: " + std::to_string(count) + (count == 1 ? " instance" : " instances");
+            if (chunks > 1)
+                label += " from " + std::to_string(first);
+            jobs.push_back({DrawRange{spritePipeline_.get(), first, count, label, spriteColor}});
+            first += count;
+        }
+    }
+
+    // The letters follow the sprites in the instance buffer, so their draw
+    // starts at spriteCount. With no thread to spare, the last job records
+    // them after its sprites.
+    if (textCount > 0)
+    {
+        DrawRange text{textPipeline_.get(), spriteCount, textCount,
+                       "Text: " + std::to_string(textCount) + (textCount == 1 ? " letter" : " letters"), textColor};
+        if (jobs.size() < threads)
+            jobs.push_back({text});
+        else
+            jobs.back().push_back(text);
+    }
+    return jobs;
+}
+
+std::vector<vk::CommandBuffer> Renderer::recordDrawJobs(const std::vector<std::vector<DrawRange>> &jobs)
+{
+    // Throw away the commands this slot recorded last time. That frame is
+    // done: step 2 of drawFrame waited for it. This runs before the threads
+    // start, so no thread is using the pools.
+    vk::Device device = context_.device();
+    for (vk::CommandPool pool : recordingPools_[currentFrame_])
+        device.resetCommandPool(pool);
+
+    // Job i always runs on thread i (job 0 on this one) and records into
+    // the command buffer of pool i, so no pool is ever used by two threads.
+    std::vector<vk::CommandBuffer> secondaries;
+    std::vector<std::function<void()>> work;
+    for (size_t i = 0; i < jobs.size(); ++i)
+    {
+        vk::CommandBuffer secondary = secondaryBuffers_[currentFrame_][i];
+        secondaries.push_back(secondary);
+        work.push_back([this, secondary, &ranges = jobs[i]] { recordSecondary(secondary, ranges); });
+    }
+    recordingThreads_.run(work);
+    return secondaries;
+}
+
+void Renderer::recordSecondary(vk::CommandBuffer secondary, const std::vector<DrawRange> &ranges) const
+{
+    // A secondary command buffer that draws inside the primary's rendering
+    // must say what it draws into: the same color format and sample count
+    // the primary's beginRendering uses. RenderPassContinue marks it as
+    // running inside rendering that the primary began.
+    vk::Format colorFormat = swapchain_.colorFormat();
+    vk::CommandBufferInheritanceRenderingInfo rendering{};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &colorFormat;
+    rendering.rasterizationSamples = swapchain_.samples();
+    vk::CommandBufferInheritanceInfo inheritance{};
+    inheritance.pNext = &rendering;
+    secondary.begin(vk::CommandBufferBeginInfo{
+        vk::CommandBufferUsageFlagBits::eOneTimeSubmit | vk::CommandBufferUsageFlagBits::eRenderPassContinue,
+        &inheritance});
+
+    // A secondary inherits no state from the primary or from other
+    // secondaries, so each one binds everything its draws need. Set 0: this
+    // slot's camera and instances. Set 1: every texture. The sets stay
+    // valid across the pipeline switch because the layouts are compatible.
+    vk::Extent2D extent = swapchain_.extent();
+    std::array<vk::DescriptorSet, 2> sets{frameDescriptorSets_[currentFrame_], textureDescriptorSet_};
+    secondary.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, spritePipeline_->layout(), 0, sets, {});
+    secondary.setViewport(0, vk::Viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1});
+    secondary.setScissor(0, vk::Rect2D{{0, 0}, extent});
+    secondary.bindIndexBuffer(quadIndexBuffer_.handle(), 0, vk::IndexType::eUint32);
+
+    for (const DrawRange &range : ranges)
+    {
+        DebugUtils::Label label(secondary, range.label, range.labelColor);
+        secondary.bindPipeline(vk::PipelineBindPoint::eGraphics, range.pipeline->handle());
+        // One draw for the whole range: 6 indices per quad. The vertex
+        // shader reads instances[gl_InstanceIndex], which counts from
+        // firstInstance.
+        secondary.drawIndexed(6, range.count, 0, 0, range.firstInstance);
+    }
+    secondary.end();
+}
+
 void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                                   uint32_t spriteCount, uint32_t textCount)
+                                   const std::vector<vk::CommandBuffer> &secondaries)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -894,48 +1046,24 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, c
         color.storeOp = vk::AttachmentStoreOp::eStore;
     }
 
+    // With ContentsSecondaryCommandBuffers, everything drawn inside this
+    // rendering comes from secondary command buffers, executed in the order
+    // given: sprites before text, so text still blends on top. That order
+    // is fixed no matter which thread finished recording first.
     vk::Extent2D extent = swapchain_.extent();
-    cmd.beginRendering(vk::RenderingInfo{{}, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color});
-
-    if (spriteCount + textCount > 0)
+    vk::RenderingFlags renderingFlags =
+        secondaries.empty() ? vk::RenderingFlags{} : vk::RenderingFlagBits::eContentsSecondaryCommandBuffers;
+    // Inside such a rendering only executeCommands may be recorded, so the
+    // label goes around the rendering rather than inside it.
     {
-        // State shared by both draws. Descriptor sets, viewport, scissor and
-        // the index buffer are not part of a pipeline, so they stay set when
-        // the pipeline changes. The sets stay valid too because the two
-        // pipeline layouts are compatible (see createPipelines).
-        // Set 0: this slot's camera and instances. Set 1: every texture.
-        std::array<vk::DescriptorSet, 2> sets{frameDescriptorSets_[currentFrame_], textureDescriptorSet_};
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, spritePipeline_->layout(), 0, sets, {});
-        cmd.setViewport(0, vk::Viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1});
-        cmd.setScissor(0, vk::Rect2D{{0, 0}, extent});
-        cmd.bindIndexBuffer(quadIndexBuffer_.handle(), 0, vk::IndexType::eUint32);
+        DebugUtils::Label drawsLabel(cmd, "Draws: " + std::to_string(secondaries.size()) + " secondary " +
+                                              (secondaries.size() == 1 ? "command buffer" : "command buffers"),
+                                     {0.5f, 0.7f, 1.0f, 1.0f});
+        cmd.beginRendering(vk::RenderingInfo{renderingFlags, vk::Rect2D{{0, 0}, extent}, 1, 0, 1, &color});
+        if (!secondaries.empty())
+            cmd.executeCommands(secondaries);
+        cmd.endRendering();
     }
-
-    if (spriteCount > 0)
-    {
-        DebugUtils::Label spritesLabel(cmd, "Sprites: " + std::to_string(spriteCount) +
-                                                (spriteCount == 1 ? " instance" : " instances"),
-                                       {0.3f, 0.9f, 0.4f, 1.0f});
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, spritePipeline_->handle());
-        // One draw call for every quad: 6 indices per quad, spriteCount
-        // quads. The vertex shader reads instances[gl_InstanceIndex], and
-        // instances are processed in order, so later quads still blend on
-        // top of earlier ones.
-        cmd.drawIndexed(6, spriteCount, 0, 0, 0);
-    }
-
-    if (textCount > 0)
-    {
-        DebugUtils::Label textLabel(cmd, "Text: " + std::to_string(textCount) +
-                                             (textCount == 1 ? " letter" : " letters"),
-                                    {0.9f, 0.8f, 0.3f, 1.0f});
-        // Switching pipelines swaps the shaders. The letters follow the
-        // sprites in the instance buffer, so firstInstance starts the draw
-        // at spriteCount: gl_InstanceIndex counts from there.
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, textPipeline_->handle());
-        cmd.drawIndexed(6, textCount, 0, 0, spriteCount);
-    }
-    cmd.endRendering();
 
     // Make color writes visible to the presentation engine.
     imageBarrier(cmd, swapchain_.image(imageIndex), vk::ImageAspectFlagBits::eColor,

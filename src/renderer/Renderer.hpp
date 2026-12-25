@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/WorkerPool.hpp"
 #include "renderer/Buffer.hpp"
 #include "renderer/Font.hpp"
 #include "renderer/FrameData.hpp"
@@ -25,6 +26,9 @@ class Window;
 // texture index go into a storage buffer, and every texture sits in one
 // array that the fragment shader indexes. Text is drawn the same way: every
 // letter is a quad that shows its part of the font's atlas texture.
+//
+// The draws are recorded on several threads, into secondary command
+// buffers that the frame's primary command buffer then executes in order.
 class Renderer
 {
 public:
@@ -53,6 +57,12 @@ public:
 private:
     // Two CPU frame slots limit how far the CPU can run ahead of the GPU.
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
+    // Threads that record draw commands. More only help with many draws;
+    // the pool uses fewer on CPUs with fewer cores.
+    static constexpr uint32_t MAX_RECORDING_THREADS = 4;
+    // A thread records at least this many sprites. Below it, splitting
+    // costs more (an extra draw and a thread wake-up) than it saves.
+    static constexpr uint32_t MIN_SPRITES_PER_THREAD = 512;
     // Upper limit for the texture array. The real size, maxTextures_, is the
     // smaller of this and what the GPU allows. Most GPUs allow far more, but
     // every slot costs a little descriptor memory.
@@ -171,10 +181,40 @@ private:
     void recordTextureUploads(vk::CommandBuffer cmd);
     // Makes sure this frame slot's instance buffer holds at least count quads.
     void ensureInstanceCapacity(uint32_t slot, uint32_t count);
-    // Instances [0, spriteCount) are sprites, the textCount after them are
-    // letters.
+    // One instanced draw: count instances from firstInstance on, with one
+    // pipeline. A thread records one or more of these into its secondary
+    // command buffer.
+    struct DrawRange
+    {
+        const Pipeline *pipeline = nullptr;
+        uint32_t firstInstance = 0;
+        uint32_t count = 0;
+        std::string label;
+        std::array<float, 4> labelColor{};
+    };
+    // How many threads record draw commands, the main thread included: as
+    // many as the CPU has cores, up to MAX_RECORDING_THREADS. The
+    // environment variable VULKAN_STUDY_RECORDING_THREADS overrides it, to
+    // compare: 1 records everything on the main thread.
+    static uint32_t recordingThreadCount();
+    // One command pool per recording thread per frame slot, each with one
+    // secondary command buffer.
+    void createRecordingPools();
+    // Splits this frame's draws into jobs, at most one per recording thread,
+    // in draw order. Instances [0, spriteCount) are sprites, the textCount
+    // after them are letters.
+    std::vector<std::vector<DrawRange>> planDrawJobs(uint32_t spriteCount, uint32_t textCount) const;
+    // Records every job on its own thread, each into that thread's secondary
+    // command buffer for this frame slot. Job 0 runs on the main thread.
+    // Returns the command buffers in draw order.
+    std::vector<vk::CommandBuffer> recordDrawJobs(const std::vector<std::vector<DrawRange>> &jobs);
+    // Records draws into a secondary command buffer that continues the
+    // primary's rendering. Runs on a recording thread.
+    void recordSecondary(vk::CommandBuffer secondary, const std::vector<DrawRange> &ranges) const;
+    // The primary command buffer: texture uploads, barriers, and the
+    // rendering that executes the secondary command buffers in order.
     void recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex, const FrameData &frame,
-                             uint32_t spriteCount, uint32_t textCount);
+                             const std::vector<vk::CommandBuffer> &secondaries);
 
     // Members are destroyed in reverse order, so the context is declared
     // first and outlives every resource created from it.
@@ -252,4 +292,13 @@ private:
     // descriptor sets bound for sprites stay bound for text.
     std::unique_ptr<Pipeline> spritePipeline_;
     std::unique_ptr<Pipeline> textPipeline_;
+
+    // Multithreaded recording. A command pool, and the command buffers from
+    // it, may only be used by one thread at a time, so every thread has its
+    // own pool. And one per frame slot: a pool is reset only once the GPU
+    // has finished the frame that used it (step 2 of drawFrame waits for
+    // that), while the other slot's frame may still be running.
+    WorkerPool recordingThreads_{recordingThreadCount()};
+    std::array<std::vector<vk::CommandPool>, MAX_FRAMES_IN_FLIGHT> recordingPools_;
+    std::array<std::vector<vk::CommandBuffer>, MAX_FRAMES_IN_FLIGHT> secondaryBuffers_;
 };
