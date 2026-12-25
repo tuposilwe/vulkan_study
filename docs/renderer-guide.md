@@ -202,13 +202,9 @@ flowchart TD
     A["begin command buffer"] --> U["record uploads of textures<br/>loaded since the last frame"]
     U --> B["barrier: swapchain image<br/>Undefined to ColorAttachmentOptimal"]
     B --> M["barrier: MSAA image<br/>Undefined to ColorAttachmentOptimal"]
-    M --> D["beginRendering<br/>color: MSAA image, clear to background<br/>resolve: swapchain image"]
-    D --> E["bind pipeline<br/>alpha blending on"]
-    E --> F["bind set 0: this slot's camera and instances<br/>bind set 1: the texture array"]
-    F --> G["set viewport and scissor to window size"]
-    G --> H["bind quad index buffer"]
-    H --> draw["drawIndexed: 6 indices,<br/>one instance per quad"]
-    draw --> I["endRendering<br/>resolve: average samples<br/>into the swapchain image"]
+    M --> D["beginRendering, contents in secondaries<br/>color: MSAA image, clear to background<br/>resolve: swapchain image"]
+    D --> X["executeCommands: the secondary command buffers,<br/>recorded on several threads, in draw order"]
+    X --> I["endRendering<br/>resolve: average samples<br/>into the swapchain image"]
     I --> J["barrier: swapchain image<br/>ColorAttachmentOptimal to PresentSrc"]
     J --> K["end command buffer"]
 ```
@@ -255,9 +251,51 @@ There is no depth test and no depth image. Sorting already puts sprites in the r
 
 If you add 3D later, you will need depth again. The usual setup is a depth image in `Swapchain`, opaque objects drawn first with depth test and writes on, then transparent objects sorted back to front with the depth test on and writes off.
 
+Each secondary command buffer records the draws themselves:
+
+```mermaid
+flowchart TD
+    S["begin secondary: inherits the color format and<br/>sample count, RenderPassContinue"] --> F["bind set 0: this slot's camera and instances<br/>bind set 1: the texture array"]
+    F --> G["set viewport and scissor to window size"]
+    G --> H["bind quad index buffer"]
+    H --> E["bind pipeline: sprites or text<br/>alpha blending on"]
+    E --> draw["drawIndexed: 6 indices,<br/>one instance per quad of its range"]
+    draw --> E
+    draw --> Z["end secondary"]
+```
+
 ### Why no render pass?
 
 Older Vulkan code creates render pass and framebuffer objects up front. Dynamic Rendering replaces both: `beginRendering` takes the attachments directly. The pipeline still has to know the formats, which it gets from `PipelineRenderingCreateInfo`.
+
+### Recording on several threads
+
+Recording commands costs CPU time, and a big scene can spend milliseconds on it. Vulkan lets several threads record at once, as long as no command pool is used by two threads at the same time. The renderer does it like this:
+
+```mermaid
+sequenceDiagram
+    participant M as Main thread
+    participant W as Pool threads
+    M->>M: wait for this frame slot (step 2)
+    M->>M: reset this slot's recording pools
+    M->>W: wake: record jobs 1 and up
+    par
+        M->>M: record job 0 (sprites)
+    and
+        W->>W: record job 1 (text), job 2, ...
+    end
+    W-->>M: all done
+    M->>M: record the primary: barriers, beginRendering,<br/>executeCommands(secondaries), endRendering
+    M->>M: submit
+```
+
+- **Jobs.** `planDrawJobs` splits the frame's draws into at most one job per thread: the sprites in equal chunks of at least `MIN_SPRITES_PER_THREAD` (512) instances, and the text on a thread of its own. A job is a list of instance ranges, each one `drawIndexed` with its `firstInstance`.
+- **Threads.** `WorkerPool` (in `core/`) keeps its threads alive between frames, so a frame pays for a wake-up, not a thread start. The calling thread runs job 0 itself rather than sleeping, so a frame with one job wakes nobody. There are as many threads as CPU cores, up to `MAX_RECORDING_THREADS` (4); set the environment variable `VULKAN_STUDY_RECORDING_THREADS` to choose, for example 1 to record everything on the main thread.
+- **One pool per thread per frame slot.** Job *i* always runs on thread *i* and records into the secondary command buffer of pool *i*. A pool is reset only after step 2 of `drawFrame` waited for the GPU to finish the frame that last used that slot, and before the threads start, when no thread is using it.
+- **Secondary command buffers.** They cannot be submitted alone, only executed from a primary. One that draws inside dynamic rendering must say what it draws into (`CommandBufferInheritanceRenderingInfo`: the color format and sample count of the primary's `beginRendering`) and is begun with `RenderPassContinue`. It inherits no state, so each one binds its own descriptor sets, viewport, scissor, index buffer and pipelines.
+- **Order stays fixed.** The primary begins rendering with `ContentsSecondaryCommandBuffers` and executes the secondaries in job order, whichever thread finished first. Sprites still draw before text, and chunks of sprites in instance order, so blending is unchanged. Inside such a rendering only `executeCommands` may be recorded, so the "Draws" debug label goes around the rendering.
+
+**Does it make this renderer faster?** No, and it should not be expected to: instancing already leaves two draws per frame, sprites and text, and recording two draws takes microseconds. Measured on a Release build, 1 recording thread and 4 give the same frame rate, within the variation between two runs. Before the main thread ran job 0 itself, waking a thread and waiting for it cost more than recording the draws. Threads pay off when each one has real work: thousands of separate draws, or many passes such as shadow maps.
 
 ## 6. Shaders, descriptors and instancing
 

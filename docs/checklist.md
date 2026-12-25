@@ -77,8 +77,8 @@ Suggested order: build the debug UI and GPU timing first. With them in place, ev
 ## Advanced, not needed at this size
 - [ ] Buffer device addresses or descriptor buffers: the newest way to manage descriptors
 - [ ] Async compute on a separate queue
-- [ ] Recording command buffers on several threads: only pays off with many thousands of draws, and instancing already gives one draw per frame
-- [ ] Secondary command buffers: they only pay off together with multithreaded recording
+- [x] Recording command buffers on several threads (`WorkerPool`, one command pool per thread per frame slot). It does not speed up this renderer, which records only two draws, but is ready for scenes with many
+- [x] Secondary command buffers, executed inside dynamic rendering (`CommandBufferInheritanceRenderingInfo`, `ContentsSecondaryCommandBuffers`)
 
 ## Left out on purpose
 - **Depth buffer.** Removed: 2D sprites are drawn back to front with alpha blending, so a depth test adds nothing.

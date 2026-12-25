@@ -82,6 +82,7 @@ The game never includes a Vulkan header, and the renderer never includes a game 
 | `Application.*` | Owns window, input, renderer and game, and runs the main loop | Something has to connect the layers; this is the only class that knows all of them |
 | `core/Window.*` | Opens the GLFW window and reports resizes | Hides GLFW from everything except core and the surface creation |
 | `core/Input.*` | Answers "is this key down?" with game-friendly key names | Game code uses `Key::Left`, not `GLFW_KEY_LEFT` |
+| `core/WorkerPool.*` | A few threads that stay alive and run a batch of jobs side by side, the calling thread included | The renderer records command buffers on them; starting threads every frame would cost more than the work |
 | `core/Timer.hpp` | Measures seconds between frames | Movement multiplied by delta time runs at the same speed on fast and slow PCs |
 | `core/FileSystem.*` | Finds shaders and assets next to the executable, reads binary files | The game must run from any folder, not only from the source tree |
 | `renderer/VulkanCommon.hpp` | Includes Vulkan and VMA in the right order | One place to get the include order right |
