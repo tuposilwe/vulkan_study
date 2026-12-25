@@ -59,6 +59,7 @@ set(CORE_SOURCES
     ${SOURCE_DIR}/core/FileSystem.cpp
     ${SOURCE_DIR}/core/Input.cpp
     ${SOURCE_DIR}/core/Window.cpp
+    ${SOURCE_DIR}/core/WorkerPool.cpp
 )
 set(RENDERER_SOURCES
     ${SOURCE_DIR}/renderer/Buffer.cpp
